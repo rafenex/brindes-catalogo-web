@@ -1,0 +1,524 @@
+@if (open) {
+  <div class="editor-backdrop" (click)="cancel()">
+    <div class="editor-modal" role="dialog" aria-modal="true" aria-labelledby="logo-editor-title" (click)="$event.stopPropagation()">
+      <header class="editor-header">
+        <div>
+          <h2 id="logo-editor-title">Personalizar produto</h2>
+          @if (productName) {
+            <p class="editor-subtitle">{{ productName }}</p>
+          }
+        </div>
+        <button type="button" class="close-btn" (click)="cancel()" aria-label="Fechar editor">×</button>
+      </header>
+
+      <input
+        #fileInput
+        type="file"
+        accept=".png,.jpg,.jpeg,image/png,image/jpeg"
+        class="sr-only-input"
+        (change)="onFileSelected($event)"
+      />
+      <input
+        #artBuilderFileInput
+        type="file"
+        accept=".png,.jpg,.jpeg,image/png,image/jpeg"
+        class="sr-only-input"
+        (change)="onArtLogoFileSelected($event)"
+      />
+
+      <div class="editor-body">
+        <div class="stage-column">
+          <div class="stage-box">
+            @if (loadingBase()) {
+              <p class="stage-status">Carregando foto do produto…</p>
+            } @else {
+              <div class="stage-canvas-wrap">
+                <canvas
+                  #stageCanvas
+                  class="stage-canvas"
+                  [class.draggable]="artBuilderOpen() ? artDraftElements().length > 0 : hasAnyElement()"
+                  (pointerdown)="onPointerDown($event)"
+                  (pointermove)="onPointerMove($event)"
+                  (pointerup)="onPointerUp($event)"
+                  (pointercancel)="onPointerUp($event)"
+                ></canvas>
+
+                @if (floatingTextToolbar(); as toolbar) {
+                  <div
+                    class="floating-text-toolbar"
+                    [style.left.px]="toolbar.left"
+                    [style.top.px]="toolbar.top"
+                    (pointerdown)="$event.stopPropagation()"
+                    (click)="$event.stopPropagation()"
+                  >
+                    <select
+                      class="floating-font-select"
+                      aria-label="Fonte do texto selecionado"
+                      [ngModel]="toolbar.fontFamily"
+                      (ngModelChange)="onActiveTextFontChange($event)"
+                    >
+                      @for (font of fontOptions; track font.value) {
+                        <option [value]="font.value">{{ font.label }}</option>
+                      }
+                    </select>
+
+                    <input
+                      type="color"
+                      class="floating-color-picker"
+                      aria-label="Cor do texto selecionado"
+                      [ngModel]="toolbar.color"
+                      (ngModelChange)="onActiveTextColorChange($event)"
+                    />
+
+                    <div class="floating-swatches">
+                      @for (swatch of colorSwatches; track swatch) {
+                        <button
+                          type="button"
+                          class="floating-swatch"
+                          [style.background]="swatch"
+                          [class.active]="toolbar.color.toUpperCase() === swatch"
+                          [attr.aria-label]="'Cor ' + swatch"
+                          (click)="onActiveTextColorChange(swatch)"
+                        ></button>
+                      }
+                    </div>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+          @if (artBuilderOpen() && artDraftElements().length > 0) {
+            <p class="stage-hint">Arraste para mover, use as alças de canto para redimensionar e a barra flutuante para trocar fonte e cor do texto.</p>
+          } @else if (hasAnyElement()) {
+            <p class="stage-hint">Clique em um elemento para selecionar. Arraste para mover, use os cantos para redimensionar e a alça superior para girar.</p>
+          }
+        </div>
+
+        <div class="controls-column">
+          <div class="control-block">
+            <div class="slider-label">
+              <span>Orientação do produto: {{ productRotation() }}°</span>
+              @if (productRotation() !== 0) {
+                <button type="button" class="reset-inline-btn" (click)="resetProductOrientation()">Restaurar</button>
+              }
+            </div>
+            <div class="product-rotate-row">
+              <button type="button" class="btn btn-outline btn-sm" [disabled]="loadingBase()" (click)="rotateProductLeft()">
+                ↺ Girar 90° esq.
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" [disabled]="loadingBase()" (click)="rotateProductRight()">
+                ↻ Girar 90° dir.
+              </button>
+            </div>
+          </div>
+
+          <div class="control-block add-element-wrapper">
+            @if (isFolhinhaArtBuilderAvailable()) {
+              <button
+                type="button"
+                class="btn btn-outline full-btn"
+                [disabled]="loadingBase() || exporting()"
+                (click)="openArtBuilder()"
+              >
+                ✦ Montar arte
+              </button>
+            }
+
+            <button
+              type="button"
+              class="btn btn-primary full-btn"
+              [disabled]="loadingBase() || exporting()"
+              (click)="toggleAddMenu()"
+            >
+              + Adicionar elemento
+            </button>
+
+            @if (artBuilderOpen()) {
+              <div class="art-builder-panel">
+                <div class="slider-label">
+                  <strong>Montar arte</strong>
+                  <button type="button" class="reset-inline-btn" (click)="closeArtBuilder()">Fechar</button>
+                </div>
+
+                <div class="control-block">
+                  <span class="field-label">Logo (opcional)</span>
+                  <div class="mode-toggle-row">
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      [class.btn-primary]="artLogoMode() === 'text'"
+                      [class.btn-outline]="artLogoMode() !== 'text'"
+                      (click)="setArtLogoMode('text')"
+                    >Digitar nome</button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      [class.btn-primary]="artLogoMode() === 'image'"
+                      [class.btn-outline]="artLogoMode() !== 'image'"
+                      (click)="setArtLogoMode('image')"
+                    >Enviar imagem</button>
+                  </div>
+
+                  @if (artLogoMode() === 'text') {
+                    <input
+                      type="text"
+                      maxlength="120"
+                      class="text-input"
+                      placeholder="Nome da empresa ou marca"
+                      [ngModel]="artLogoText()"
+                      (ngModelChange)="onArtLogoTextChange($event)"
+                    />
+                  } @else if (artLogoFileName(); as fileName) {
+                    <div class="art-file-meta">
+                      <span class="element-item-label" [title]="fileName">{{ fileName }}</span>
+                      <button type="button" class="reset-inline-btn" (click)="clearArtLogoImage()">Remover</button>
+                    </div>
+                  }
+                </div>
+
+                <div class="control-block">
+                  <label class="field-label" for="art-builder-desc">Descrição (opcional)</label>
+                  <input
+                    id="art-builder-desc"
+                    type="text"
+                    maxlength="120"
+                    class="text-input"
+                    placeholder="Ex.: Peças, serviços ou slogan"
+                    [ngModel]="artDescription()"
+                    (ngModelChange)="onArtDescriptionChange($event)"
+                  />
+                </div>
+
+                <div class="control-block">
+                  <label class="field-label" for="art-builder-phone">Telefone (opcional)</label>
+                  <input
+                    id="art-builder-phone"
+                    type="text"
+                    maxlength="120"
+                    class="text-input"
+                    placeholder="Ex.: (11) 99999-9999"
+                    [ngModel]="artPhone()"
+                    (ngModelChange)="onArtPhoneChange($event)"
+                  />
+                </div>
+
+                <div class="control-block">
+                  <label class="field-label" for="art-builder-website">Site (opcional)</label>
+                  <input
+                    id="art-builder-website"
+                    type="text"
+                    maxlength="120"
+                    class="text-input"
+                    placeholder="Ex.: www.dvrbrindes.com.br"
+                    [ngModel]="artWebsite()"
+                    (ngModelChange)="onArtWebsiteChange($event)"
+                  />
+                </div>
+
+                <div class="control-block">
+                  <label class="field-label" for="art-builder-address">Endereço (opcional)</label>
+                  <textarea
+                    id="art-builder-address"
+                    rows="2"
+                    maxlength="120"
+                    class="text-input text-area-input"
+                    placeholder="Ex.: Rua das Flores, 123 - Centro - São Paulo/SP"
+                    [ngModel]="artAddress()"
+                    (ngModelChange)="onArtAddressChange($event)"
+                  ></textarea>
+                </div>
+
+                @if (selectedArtDraftElement(); as draftSel) {
+                  <div class="selected-text-controls">
+                    <div class="slider-label">
+                      <span>{{ selectedArtDraftLabel() }}</span>
+                    </div>
+
+                    @if (draftSel.type === 'TEXT') {
+                      <div class="control-block">
+                        <div class="slider-label">
+                          <label for="art-draft-size">Tamanho</label>
+                          <span>{{ selectedArtDraftSizePercent() }}%</span>
+                        </div>
+                        <input
+                          id="art-draft-size"
+                          type="range"
+                          min="1.5"
+                          max="12"
+                          step="0.1"
+                          [ngModel]="selectedArtDraftSizePercent()"
+                          (ngModelChange)="updateArtDraftSize($event)"
+                        />
+                      </div>
+
+                      <div class="control-block">
+                        <label class="field-label" for="art-draft-color">Cor</label>
+                        <div class="color-row">
+                          <input
+                            id="art-draft-color"
+                            type="color"
+                            class="color-picker"
+                            [ngModel]="draftSel.color || '#111827'"
+                            (ngModelChange)="updateArtDraftTextColor($event)"
+                          />
+                          @for (swatch of colorSwatches; track swatch) {
+                            <button
+                              type="button"
+                              class="color-swatch"
+                              [style.background]="swatch"
+                              [class.active]="(draftSel.color || '#111827').toUpperCase() === swatch"
+                              [attr.aria-label]="'Cor ' + swatch"
+                              (click)="updateArtDraftTextColor(swatch)"
+                            ></button>
+                          }
+                        </div>
+                      </div>
+
+                      <div class="control-block">
+                        <label class="field-label" for="art-draft-font">Fonte</label>
+                        <select
+                          id="art-draft-font"
+                          class="text-input"
+                          [ngModel]="draftSel.fontFamily || defaultTextFont"
+                          (ngModelChange)="updateArtDraftTextFont($event)"
+                        >
+                          @for (font of fontOptions; track font.value) {
+                            <option [value]="font.value">{{ font.label }}</option>
+                          }
+                        </select>
+                      </div>
+                    } @else {
+                      <div class="control-block">
+                        <button
+                          type="button"
+                          class="btn btn-sm full-btn"
+                          [class.btn-primary]="draftSel.whiteBgMode === 'BACKGROUND'"
+                          [class.btn-outline]="draftSel.whiteBgMode !== 'BACKGROUND'"
+                          (click)="toggleArtDraftImageRemoveWhite()"
+                        >
+                          {{ draftSel.whiteBgMode === 'BACKGROUND' ? 'Desfazer remoção' : 'Remover branco' }}
+                        </button>
+                      </div>
+
+                      <div class="control-block">
+                        <div class="slider-label">
+                          <label for="art-draft-img-size">Tamanho</label>
+                          <span>{{ selectedArtDraftSizePercent() }}%</span>
+                        </div>
+                        <input
+                          id="art-draft-img-size"
+                          type="range"
+                          min="5"
+                          max="150"
+                          step="1"
+                          [ngModel]="selectedArtDraftSizePercent()"
+                          (ngModelChange)="updateArtDraftSize($event)"
+                        />
+                      </div>
+                    }
+                  </div>
+                } @else {
+                  <small class="control-note">Clique em um texto ou na logo na prévia para selecionar, arrastar ou ajustar estilo.</small>
+                }
+
+                <div class="product-rotate-row">
+                  <button type="button" class="btn btn-outline btn-sm" (click)="closeArtBuilder()">Cancelar</button>
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    [disabled]="!canApplyArtBuilder()"
+                    (click)="applyArtBuilder()"
+                  >Aplicar arte</button>
+                </div>
+              </div>
+            }
+
+            @if (addMenuOpen()) {
+              <div class="add-element-menu" role="menu">
+                <button
+                  type="button"
+                  class="add-element-option"
+                  role="menuitem"
+                  [disabled]="imageCount() >= maxImages || exporting()"
+                  (click)="chooseAddImage()"
+                >
+                  <span>🖼️ Logo / Imagem</span>
+                  <small>{{ imageCount() }}/{{ maxImages }}</small>
+                </button>
+                <button
+                  type="button"
+                  class="add-element-option"
+                  role="menuitem"
+                  [disabled]="textCount() >= maxTexts || exporting()"
+                  (click)="chooseAddText()"
+                >
+                  <span>𝐓 Texto</span>
+                  <small>{{ textCount() }}/{{ maxTexts }}</small>
+                </button>
+              </div>
+            }
+
+            <small class="control-note">Adicione múltiplas imagens (PNG/JPG) e textos sobre o produto.</small>
+          </div>
+
+          @if (!artBuilderOpen() && elements().length > 0) {
+            <div class="control-block">
+              <div class="slider-label">
+                <span>Elementos ({{ elements().length }})</span>
+              </div>
+              <div class="element-list">
+                @for (el of elements(); track el.id; let idx = $index) {
+                  <div class="element-item" [class.active]="selectedElementId() === el.id">
+                    <button
+                      type="button"
+                      class="element-item-select"
+                      (click)="selectElement(el.id)"
+                      [title]="getElementLabel(el, idx)"
+                    >
+                      <span>{{ el.type === 'IMAGE' ? '🖼️' : '𝐓' }}</span>
+                      <span class="element-item-label">{{ getElementLabel(el, idx) }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="element-item-remove"
+                      [attr.aria-label]="'Remover ' + getElementLabel(el, idx)"
+                      (click)="removeElement(el.id)"
+                    >×</button>
+                  </div>
+                }
+              </div>
+            </div>
+          }
+
+          @if (!artBuilderOpen() && selectedElement(); as sel) {
+            <div class="selected-text-controls">
+              <div class="slider-label">
+                <span>{{ sel.type === 'IMAGE' ? 'Imagem selecionada' : 'Texto selecionado' }}</span>
+              </div>
+
+              @if (sel.type === 'TEXT') {
+                <div class="control-block">
+                  <label class="field-label" for="public-text-content">Texto</label>
+                  <textarea
+                    id="public-text-content"
+                    rows="2"
+                    maxlength="120"
+                    class="text-input text-area-input"
+                    placeholder="Ex.: (11) 99999-9999, site ou slogan"
+                    [ngModel]="sel.text || ''"
+                    (ngModelChange)="updateSelectedTextContent($event)"
+                  ></textarea>
+                </div>
+
+                <div class="control-block">
+                  <label class="field-label" for="public-text-color">Cor</label>
+                  <div class="color-row">
+                    <input
+                      id="public-text-color"
+                      type="color"
+                      class="color-picker"
+                      [ngModel]="sel.color || '#111827'"
+                      (ngModelChange)="updateSelectedTextColor($event)"
+                    />
+                    @for (swatch of colorSwatches; track swatch) {
+                      <button
+                        type="button"
+                        class="color-swatch"
+                        [style.background]="swatch"
+                        [class.active]="(sel.color || '#111827').toUpperCase() === swatch"
+                        [attr.aria-label]="'Cor ' + swatch"
+                        (click)="updateSelectedTextColor(swatch)"
+                      ></button>
+                    }
+                  </div>
+                </div>
+
+                <div class="control-block">
+                  <label class="field-label" for="public-text-font">Fonte</label>
+                  <select
+                    id="public-text-font"
+                    class="text-input"
+                    [ngModel]="sel.fontFamily || defaultTextFont"
+                    (ngModelChange)="updateSelectedTextFont($event)"
+                  >
+                    @for (font of fontOptions; track font.value) {
+                      <option [value]="font.value">{{ font.label }}</option>
+                    }
+                  </select>
+                </div>
+              }
+
+              @if (sel.type === 'IMAGE') {
+                <div class="control-block">
+                  <button
+                    type="button"
+                    class="btn btn-sm full-btn"
+                    [class.btn-primary]="selectedImageWhiteBgMode() !== 'NONE'"
+                    [class.btn-outline]="selectedImageWhiteBgMode() === 'NONE'"
+                    (click)="toggleRemoveWhite()"
+                  >
+                    {{ selectedImageWhiteBgMode() !== 'NONE' ? 'Desfazer remoção' : 'Remover branco' }}
+                  </button>
+                </div>
+              }
+
+              <div class="control-block">
+                <div class="slider-label">
+                  <label for="public-selected-size">Tamanho</label>
+                  <span>{{ selectedSizeValue() }}%</span>
+                </div>
+                <input
+                  id="public-selected-size"
+                  type="range"
+                  [min]="selectedSizeMin()"
+                  [max]="selectedSizeMax()"
+                  [step]="selectedSizeStep()"
+                  [ngModel]="selectedSizeValue()"
+                  (ngModelChange)="onSelectedSizeChange($event)"
+                />
+              </div>
+
+              <div class="control-block">
+                <div class="slider-label">
+                  <label for="public-selected-rot">Rotação: {{ selectedRotationValue() }}°</label>
+                  @if (selectedRotationValue() !== 0) {
+                    <button type="button" class="reset-inline-btn" (click)="resetSelectedRotation()">Zerar</button>
+                  }
+                </div>
+                <input
+                  id="public-selected-rot"
+                  type="range"
+                  min="-180"
+                  max="180"
+                  [ngModel]="selectedRotationValue()"
+                  (ngModelChange)="onSelectedRotationChange($event)"
+                />
+              </div>
+
+              <div class="product-rotate-row">
+                <button type="button" class="btn btn-outline btn-sm" (click)="centerSelectedElement()">Centralizar</button>
+                <button type="button" class="btn btn-danger-outline btn-sm" (click)="removeSelectedElement()">Remover</button>
+              </div>
+            </div>
+          }
+
+          @if (errorMessage(); as err) {
+            <div class="editor-error" role="alert">{{ err }}</div>
+          }
+        </div>
+      </div>
+
+      <footer class="editor-footer">
+        <button type="button" class="btn btn-outline" (click)="cancel()">Cancelar</button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          [disabled]="!canConfirm()"
+          (click)="confirm()"
+        >
+          {{ exporting() ? 'Gerando prévia…' : 'Confirmar personalização' }}
+        </button>
+      </footer>
+    </div>
+  </div>
+}

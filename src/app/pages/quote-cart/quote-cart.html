@@ -1,0 +1,289 @@
+<section class="container cart-page">
+  <nav class="breadcrumb" aria-label="Navegação estrutural">
+    <a routerLink="/">Início</a>
+    <span aria-hidden="true">/</span>
+    <span>Meu orçamento</span>
+  </nav>
+
+  @if (submitted(); as receipt) {
+    <div class="confirmation-card" role="status">
+      <div class="confirmation-badge">Solicitação enviada</div>
+      <h1>Recebemos seu pedido de orçamento!</h1>
+      <p>
+        Protocolo: <strong>{{ receipt.protocol }}</strong>
+      </p>
+      <p class="confirmation-hint">
+        Nossa equipe comercial analisará os {{ receipt.itemsCount }}
+        {{ receipt.itemsCount === 1 ? 'item selecionado' : 'itens selecionados' }}
+        e retornará pelo contato informado com a proposta definitiva.
+      </p>
+      @if (receipt.estimatedTotal !== null) {
+        <div class="confirmation-summary">
+          <span>Valor estimado dos itens precificados:</span>
+          <strong>{{ receipt.estimatedTotal | currency:'BRL':'symbol':'1.2-2':'pt-BR' }}</strong>
+          @if (receipt.hasConsultativeItems) {
+            <small>+ itens sob consulta a confirmar</small>
+          }
+        </div>
+      } @else {
+        <div class="confirmation-summary">
+          <strong>Itens sob consulta — valores serão enviados pela equipe comercial.</strong>
+        </div>
+      }
+      <a routerLink="/" class="btn btn-primary">Voltar ao catálogo</a>
+    </div>
+  } @else if (cart.items().length === 0) {
+    <div class="empty-card">
+      <h1>Seu orçamento está vazio</h1>
+      <p>Navegue pelo catálogo, escolha as variações e quantidades desejadas e adicione ao seu orçamento.</p>
+      <a routerLink="/" class="btn btn-primary">Explorar catálogo</a>
+    </div>
+  } @else {
+    <div class="page-head">
+      <div>
+        <h1>Meu orçamento</h1>
+        <p>{{ cart.itemsCount() }} {{ cart.itemsCount() === 1 ? 'item' : 'itens' }} · {{ cart.totalUnits() }} unidades no total</p>
+      </div>
+      <a routerLink="/" class="btn btn-outline">Continuar navegando</a>
+    </div>
+
+    <div class="cart-grid">
+      <div class="cart-items">
+        @for (item of cart.items(); track item.key) {
+          <article class="cart-item-card">
+            <a [routerLink]="['/produto', item.productId]" class="item-thumb">
+              @if (cart.previewUrlFor(item); as imgUrl) {
+                <img [src]="imgUrl" [alt]="item.name" loading="lazy" />
+              } @else {
+                <span class="thumb-placeholder">Sem foto</span>
+              }
+            </a>
+
+            <div class="item-body">
+              <div class="item-top">
+                <div>
+                  <span class="item-ref">Ref. {{ item.reference }}</span>
+                  <h2>
+                    <a [routerLink]="['/produto', item.productId]">{{ item.name }}</a>
+                  </h2>
+                  <div class="item-badges">
+                    @if (item.variantLabel) {
+                      <span class="item-variant">Variação: {{ item.variantLabel }}</span>
+                    }
+                    @if (item.customization) {
+                      <span class="item-custom-badge">Personalizado com logo</span>
+                    }
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="remove-btn"
+                  (click)="removeItem(item.key)"
+                  aria-label="Remover item"
+                >
+                  Remover
+                </button>
+              </div>
+
+              @if (item.imageUrl || item.variantId) {
+                <div class="item-custom-actions">
+                  @if (item.customization) {
+                    <button type="button" class="custom-action-btn" (click)="openEditCustomization(item)">
+                      Editar personalização
+                    </button>
+                    <button type="button" class="custom-action-btn danger" (click)="removeCustomization(item)">
+                      Remover personalização
+                    </button>
+                  } @else {
+                    <button type="button" class="custom-action-btn" (click)="openEditCustomization(item)">
+                      Personalizar com minha logo
+                    </button>
+                  }
+                </div>
+              }
+
+              <div class="item-bottom">
+                <div class="qty-control">
+                  <span class="qty-label">Qtd.</span>
+                  <div class="qty-stepper">
+                    <button
+                      type="button"
+                      class="qty-btn"
+                      [disabled]="item.quantity <= 1"
+                      (click)="adjustQuantity(item, -1)"
+                      aria-label="Diminuir quantidade"
+                    >−</button>
+                    <input
+                      type="number"
+                      min="1"
+                      max="1000000"
+                      [ngModel]="item.quantity"
+                      (ngModelChange)="onQuantityInput(item, $event)"
+                      [attr.aria-label]="'Quantidade de ' + item.name"
+                    />
+                    <button
+                      type="button"
+                      class="qty-btn"
+                      (click)="adjustQuantity(item, 1)"
+                      aria-label="Aumentar quantidade"
+                    >+</button>
+                  </div>
+                </div>
+
+                <div class="item-pricing">
+                  @if (item.estimatedPrice !== null) {
+                    <span class="unit-price">
+                      Valor estimado unit.: {{ item.estimatedPrice | currency:'BRL':'symbol':'1.2-2':'pt-BR' }}
+                    </span>
+                    <strong class="line-total">
+                      {{ lineSubtotal(item) | currency:'BRL':'symbol':'1.2-2':'pt-BR' }}
+                    </strong>
+                  } @else {
+                    <span class="consult-badge">Sob consulta</span>
+                  }
+                </div>
+              </div>
+            </div>
+          </article>
+        }
+      </div>
+
+      <aside class="cart-sidebar">
+        <div class="summary-card">
+          <h2>Resumo estimado</h2>
+          <div class="summary-row">
+            <span>Itens selecionados</span>
+            <strong>{{ cart.itemsCount() }} ({{ cart.totalUnits() }} un.)</strong>
+          </div>
+          @if (cart.estimatedSubtotal() !== null) {
+            <div class="summary-row summary-total">
+              <span>Valor estimado</span>
+              <strong>{{ cart.estimatedSubtotal() | currency:'BRL':'symbol':'1.2-2':'pt-BR' }}</strong>
+            </div>
+            @if (cart.hasConsultativeItems()) {
+              <p class="summary-note">
+                Alguns itens estão <strong>Sob consulta</strong> e serão precificados na proposta oficial.
+              </p>
+            } @else {
+              <p class="summary-note">
+                Valores estimados sujeitos à confirmação de disponibilidade e personalização.
+              </p>
+            }
+          } @else {
+            <div class="summary-row summary-total">
+              <span>Valor</span>
+              <strong class="consult-badge">Sob consulta</strong>
+            </div>
+            <p class="summary-note">
+              Nossa equipe retornará com os valores definitivos para os itens selecionados.
+            </p>
+          }
+        </div>
+
+        <form class="contact-form-card" (ngSubmit)="submitQuote()" novalidate>
+          <h2>Seus dados de contato</h2>
+          <p class="form-subtitle">Não é necessário criar conta. Informe seus dados para receber a proposta.</p>
+
+          <div class="field">
+            <label for="quote-name">Nome completo *</label>
+            <input
+              id="quote-name"
+              name="customerName"
+              type="text"
+              required
+              [(ngModel)]="customerName"
+              placeholder="Ex.: Maria Oliveira"
+            />
+          </div>
+
+          <div class="field">
+            <label for="quote-phone">Telefone / WhatsApp *</label>
+            <input
+              id="quote-phone"
+              name="customerPhone"
+              type="tel"
+              required
+              [(ngModel)]="customerPhone"
+              placeholder="Ex.: (11) 99999-9999"
+            />
+          </div>
+
+          <div class="field">
+            <label for="quote-email">E-mail *</label>
+            <input
+              id="quote-email"
+              name="customerEmail"
+              type="email"
+              required
+              [(ngModel)]="customerEmail"
+              placeholder="Ex.: maria@empresa.com.br"
+            />
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="quote-company">Empresa (opcional)</label>
+              <input
+                id="quote-company"
+                name="customerCompany"
+                type="text"
+                [(ngModel)]="customerCompany"
+                placeholder="Nome da empresa"
+              />
+            </div>
+
+            <div class="field">
+              <label for="quote-document">CNPJ ou CPF (opcional)</label>
+              <input
+                id="quote-document"
+                name="customerDocument"
+                type="text"
+                [(ngModel)]="customerDocument"
+                placeholder="Opcional"
+              />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="quote-notes">Observações (opcional)</label>
+            <textarea
+              id="quote-notes"
+              name="notes"
+              rows="3"
+              [(ngModel)]="notes"
+              placeholder="Prazo desejado, tipo de gravação, cores ou detalhes do evento..."
+            ></textarea>
+          </div>
+
+          @if (errorMessage(); as err) {
+            <div class="form-error" role="alert">{{ err }}</div>
+          }
+
+          <button type="submit" class="btn btn-primary submit-btn" [disabled]="submitting()">
+            {{ submitting() ? 'Enviando solicitação…' : 'Enviar solicitação de orçamento' }}
+          </button>
+        </form>
+      </aside>
+    </div>
+
+    <app-public-logo-editor
+      [open]="editingItem() !== null"
+      [productName]="editingItem()?.name ?? ''"
+      [productReference]="editingItem()?.reference ?? ''"
+      [variantId]="editingItem()?.variantId ?? null"
+      [baseImageUrl]="editingItem()?.imageUrl ?? null"
+      [initialLogoBlob]="editingLogoBlob()"
+      [initialLogoFileName]="editingLogoFileName()"
+      [initialTransform]="editingTransform()"
+      [initialRemoveWhiteBg]="editingRemoveWhiteBg()"
+      [initialWhiteBgMode]="editingWhiteBgMode()"
+      [initialCustomTexts]="editingCustomTexts()"
+      [initialProductRotation]="editingProductRotation()"
+      [initialCustomizationElements]="editingCustomizationElements()"
+      [initialElementBlobs]="editingElementBlobs()"
+      (cancelled)="closeEditor()"
+      (removed)="onEditorRemoved()"
+      (confirmed)="onEditorConfirmed($event)"
+    />
+  }
+</section>

@@ -1,0 +1,101 @@
+@if (catalog.domainUnavailable()) {
+  <main class="unavailable-screen">
+    <div class="unavailable-card">
+      <div class="unavailable-icon" aria-hidden="true">!</div>
+      <h1>Catálogo indisponível</h1>
+      <p>Não encontramos um catálogo público ativo para o endereço <strong>{{ catalog.currentDomain() }}</strong>.</p>
+      <p class="unavailable-hint">Verifique se o endereço foi digitado corretamente ou entre em contato com a empresa responsável.</p>
+    </div>
+  </main>
+} @else {
+  <div class="layout">
+    <header class="site-header">
+      <div class="container header-inner">
+        <a routerLink="/" class="brand" aria-label="Página inicial do catálogo">
+          @if (catalog.company(); as company) {
+            @if (company.logoUrl) {
+              <img [src]="company.logoUrl" [alt]="company.name" class="brand-logo" />
+            } @else {
+              <span class="brand-monogram">{{ initials(company.name) }}</span>
+            }
+            <span class="brand-name">{{ company.name }}</span>
+          } @else {
+            <span class="brand-name">Catálogo</span>
+          }
+        </a>
+
+        <form class="header-search" (ngSubmit)="submitSearch()" role="search">
+          <input
+            type="search"
+            name="q"
+            [ngModel]="searchTerm()"
+            (ngModelChange)="searchTerm.set($event)"
+            placeholder="Buscar por nome ou referência..."
+            aria-label="Buscar produtos por nome ou referência"
+          />
+          <button type="submit" class="btn btn-primary">Buscar</button>
+        </form>
+
+        <nav class="header-nav" aria-label="Navegação principal">
+          <a routerLink="/">Categorias</a>
+          <a routerLink="/produtos">Produtos</a>
+          <a routerLink="/meu-orcamento" class="cart-link">
+            <span>Meu orçamento</span>
+            <span class="cart-badge" [class.has-items]="cart.itemsCount() > 0">{{ cart.itemsCount() }}</span>
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="site-main">
+      <router-outlet />
+    </main>
+
+    @if (catalog.company(); as company) {
+      <footer class="site-footer">
+        <div class="container footer-inner">
+          <div class="footer-brand">
+            <strong>{{ company.name }}</strong>
+            @if (company.tagline) {
+              <p>{{ company.tagline }}</p>
+            }
+          </div>
+          <div class="footer-contact">
+            @if (company.phone) { <span>Tel.: {{ company.phone }}</span> }
+            @if (company.email) { <span>E-mail: {{ company.email }}</span> }
+            @if (company.address) { <span>{{ company.address }}</span> }
+            @if (company.businessHours) { <span>Atendimento: {{ company.businessHours }}</span> }
+          </div>
+
+          @if (company.instagramUrl || company.facebookUrl || company.linkedinUrl || company.websiteUrl || whatsappHref(company.whatsapp)) {
+            <div class="footer-social">
+              @if (whatsappHref(company.whatsapp); as wa) {
+                <a [href]="wa" target="_blank" rel="noopener" class="social-pill whatsapp">WhatsApp</a>
+              }
+              @if (company.instagramUrl) {
+                <a [href]="company.instagramUrl" target="_blank" rel="noopener" class="social-pill">Instagram</a>
+              }
+              @if (company.facebookUrl) {
+                <a [href]="company.facebookUrl" target="_blank" rel="noopener" class="social-pill">Facebook</a>
+              }
+              @if (company.linkedinUrl) {
+                <a [href]="company.linkedinUrl" target="_blank" rel="noopener" class="social-pill">LinkedIn</a>
+              }
+              @if (company.websiteUrl) {
+                <a [href]="company.websiteUrl" target="_blank" rel="noopener" class="social-pill">Site</a>
+              }
+            </div>
+          }
+
+          <p class="footer-note">Os valores exibidos são estimados e podem variar conforme personalização e quantidade.</p>
+        </div>
+      </footer>
+
+      @if (whatsappHref(company.whatsapp); as waFloat) {
+        <a [href]="waFloat" target="_blank" rel="noopener" class="whatsapp-fab" aria-label="Falar pelo WhatsApp">
+          WhatsApp
+        </a>
+      }
+    }
+  </div>
+}

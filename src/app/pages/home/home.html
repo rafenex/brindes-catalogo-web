@@ -1,0 +1,137 @@
+@if (loading()) {
+  <section class="container state-box" role="status">Carregando catálogo…</section>
+} @else if (error()) {
+  <section class="container state-box" role="alert">
+    <p>Não foi possível carregar o catálogo no momento.</p>
+    <button type="button" class="btn btn-primary" (click)="load()">Tentar novamente</button>
+  </section>
+} @else if (company(); as comp) {
+  @if (banners().length > 0) {
+    <section class="banner-section">
+      <div class="container">
+        @if (banners()[activeBannerIndex()]; as currentBanner) {
+          <div class="banner-frame">
+            @if (currentBanner.linkUrl && isInternalLink(currentBanner.linkUrl)) {
+              <a [routerLink]="currentBanner.linkUrl" class="banner-link">
+                <img [src]="currentBanner.imageUrl" [alt]="currentBanner.title || comp.name" />
+              </a>
+            } @else if (currentBanner.linkUrl) {
+              <a [href]="currentBanner.linkUrl" target="_blank" rel="noopener" class="banner-link">
+                <img [src]="currentBanner.imageUrl" [alt]="currentBanner.title || comp.name" />
+              </a>
+            } @else {
+              <img [src]="currentBanner.imageUrl" [alt]="currentBanner.title || comp.name" />
+            }
+
+            @if (banners().length > 1) {
+              <button type="button" class="banner-nav prev" aria-label="Banner anterior" (click)="prevBanner()">‹</button>
+              <button type="button" class="banner-nav next" aria-label="Próximo banner" (click)="nextBanner()">›</button>
+              <div class="banner-dots">
+                @for (b of banners(); track b.id; let idx = $index) {
+                  <button
+                    type="button"
+                    class="banner-dot"
+                    [class.active]="activeBannerIndex() === idx"
+                    [attr.aria-label]="'Ir para banner ' + (idx + 1)"
+                    (click)="activeBannerIndex.set(idx)"
+                  ></button>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+    </section>
+  }
+
+  <section class="hero" [class.hero-compact]="banners().length > 0">
+    <div class="container hero-inner">
+      <div class="hero-copy">
+        <span class="hero-eyebrow">Catálogo de Brindes</span>
+        <h1>{{ comp.name }}</h1>
+        @if (comp.tagline) {
+          <p class="hero-tagline">{{ comp.tagline }}</p>
+        }
+      </div>
+      <form class="hero-search" (ngSubmit)="search()" role="search">
+        <input
+          type="search"
+          name="heroQuery"
+          [ngModel]="query()"
+          (ngModelChange)="query.set($event)"
+          placeholder="Qual brinde você procura? Busque por nome ou referência..."
+          aria-label="Buscar brinde por nome ou referência"
+        />
+        <button type="submit" class="btn btn-primary">Buscar</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="container section-block">
+    <div class="section-header">
+      <h2>Navegue por categorias</h2>
+      <a routerLink="/produtos" class="section-link">Ver todos os produtos →</a>
+    </div>
+
+    @if (categories().length === 0) {
+      <div class="empty-box">
+        <p>Nenhum produto publicado no catálogo no momento.</p>
+      </div>
+    } @else {
+      <div class="category-grid">
+        @for (cat of categories(); track cat.id) {
+          <a [routerLink]="['/categoria', cat.id]" class="category-card">
+            <div class="category-media">
+              <app-media-showcase
+                [images]="cat.previewImages"
+                [fallbackImage]="cat.imageUrl"
+                [alt]="cat.name"
+                [fallbackLabel]="cat.name.slice(0, 2).toUpperCase()"
+              />
+            </div>
+            <div class="category-info">
+              <h3>{{ cat.name }}</h3>
+              <span>{{ cat.productCount }} {{ cat.productCount === 1 ? 'item' : 'itens' }}</span>
+            </div>
+          </a>
+        }
+      </div>
+    }
+  </section>
+
+  @if (featured().length > 0) {
+    <section class="container section-block">
+      <div class="section-header">
+        <h2>Destaques do catálogo</h2>
+        <a routerLink="/produtos" class="section-link">Explorar catálogo completo →</a>
+      </div>
+
+      <div class="product-grid">
+        @for (item of featured(); track item.id) {
+          <a [routerLink]="['/produto', item.id]" class="product-card">
+            <div class="product-media">
+              <app-media-showcase
+                [images]="item.previewImages"
+                [fallbackImage]="item.imageUrl"
+                [alt]="item.name"
+                fallbackLabel="Sem foto"
+              />
+            </div>
+            <div class="product-body">
+              <span class="product-ref">Ref. {{ item.reference }}</span>
+              <h3>{{ item.name }}</h3>
+              <div class="price-block">
+                @if (item.estimatedPrice !== null) {
+                  <span class="price-label">Valor estimado</span>
+                  <span class="price-value">{{ item.estimatedPrice | currency:'BRL':'symbol':'1.2-2':'pt-BR' }}</span>
+                } @else {
+                  <span class="price-consult">Sob consulta</span>
+                }
+              </div>
+            </div>
+          </a>
+        }
+      </div>
+    </section>
+  }
+}

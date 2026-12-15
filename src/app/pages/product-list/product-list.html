@@ -1,0 +1,94 @@
+<section class="container list-page">
+  <nav class="breadcrumb" aria-label="Navegação estrutural">
+    <a routerLink="/">Início</a>
+    <span aria-hidden="true">/</span>
+    <span>{{ activeCategoryName() ?? 'Produtos' }}</span>
+  </nav>
+
+  <header class="list-header">
+    <div>
+      <h1>{{ activeCategoryName() ?? 'Todos os produtos' }}</h1>
+      @if (!loading()) {
+        <p class="list-count">{{ totalItems() }} {{ totalItems() === 1 ? 'produto disponível' : 'produtos disponíveis' }}</p>
+      }
+    </div>
+    <form class="list-search" (ngSubmit)="applySearch()" role="search">
+      <input
+        type="search"
+        name="listQuery"
+        [ngModel]="query()"
+        (ngModelChange)="query.set($event)"
+        placeholder="Filtrar por nome ou referência..."
+        aria-label="Filtrar por nome ou referência"
+      />
+      <button type="submit" class="btn btn-primary">Filtrar</button>
+    </form>
+  </header>
+
+  @if (categories().length > 0) {
+    <div class="category-chips" aria-label="Categorias">
+      <a routerLink="/produtos" class="chip" [class.active]="selectedCategoryId() === null">Todas</a>
+      @for (cat of categories(); track cat.id) {
+        <a [routerLink]="['/categoria', cat.id]" class="chip" [class.active]="selectedCategoryId() === cat.id">
+          {{ cat.name }}
+        </a>
+      }
+    </div>
+  }
+
+  @if (loading()) {
+    <div class="state-box" role="status">Carregando produtos…</div>
+  } @else if (error()) {
+    <div class="state-box" role="alert">
+      <p>Não foi possível carregar os produtos.</p>
+      <button type="button" class="btn btn-primary" (click)="loadProducts()">Tentar novamente</button>
+    </div>
+  } @else if (items().length === 0) {
+    <div class="state-box">
+      <p>Nenhum produto encontrado para os filtros informados.</p>
+      <a routerLink="/" class="btn btn-outline">Voltar para categorias</a>
+    </div>
+  } @else {
+    <div class="product-grid">
+      @for (item of items(); track item.id) {
+        <a [routerLink]="['/produto', item.id]" class="product-card">
+          <div class="product-media">
+            <app-media-showcase
+              [images]="item.previewImages"
+              [fallbackImage]="item.imageUrl"
+              [alt]="item.name"
+              fallbackLabel="Sem foto"
+            />
+          </div>
+          <div class="product-body">
+            <span class="product-ref">Ref. {{ item.reference }}</span>
+            <h2>{{ item.name }}</h2>
+            @if (item.categoryName) {
+              <span class="product-cat">{{ item.categoryName }}</span>
+            }
+            <div class="price-block">
+              @if (item.estimatedPrice !== null) {
+                <span class="price-label">Valor estimado</span>
+                <span class="price-value">{{ item.estimatedPrice | currency:'BRL':'symbol':'1.2-2':'pt-BR' }}</span>
+              } @else {
+                <span class="price-consult">Sob consulta</span>
+              }
+            </div>
+          </div>
+        </a>
+      }
+    </div>
+
+    @if (totalPages() > 1) {
+      <div class="pagination">
+        <button type="button" class="btn btn-outline" [disabled]="page() === 0" (click)="goToPage(page() - 1)">
+          ← Anterior
+        </button>
+        <span>Página {{ page() + 1 }} de {{ totalPages() }}</span>
+        <button type="button" class="btn btn-outline" [disabled]="page() + 1 >= totalPages()" (click)="goToPage(page() + 1)">
+          Próxima →
+        </button>
+      </div>
+    }
+  }
+</section>

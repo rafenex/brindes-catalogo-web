@@ -1,0 +1,204 @@
+<section class="container detail-page">
+  @if (loading()) {
+    <div class="state-box" role="status">Carregando produto…</div>
+  } @else if (notFound()) {
+    <div class="state-box">
+      <h1>Produto indisponível</h1>
+      <p>Este item não está mais disponível no catálogo público.</p>
+      <a routerLink="/" class="btn btn-primary">Voltar ao catálogo</a>
+    </div>
+  } @else if (error()) {
+    <div class="state-box" role="alert">
+      <p>Não foi possível carregar os detalhes deste produto.</p>
+      <a routerLink="/" class="btn btn-outline">Voltar ao início</a>
+    </div>
+  } @else if (product(); as prod) {
+    <nav class="breadcrumb" aria-label="Navegação estrutural">
+      <a routerLink="/">Início</a>
+      @if (prod.categoryId && prod.categoryName) {
+        <span aria-hidden="true">/</span>
+        <a [routerLink]="['/categoria', prod.categoryId]">{{ prod.categoryName }}</a>
+      }
+      <span aria-hidden="true">/</span>
+      <span>{{ prod.name }}</span>
+    </nav>
+
+    <div class="detail-grid">
+      <div class="gallery">
+        <div class="gallery-main">
+          @if (draftPreviewUrl(); as customImg) {
+            <span class="custom-preview-badge">Prévia com sua logo</span>
+            <img [src]="customImg" [alt]="prod.name + ' personalizado'" />
+          } @else if (activeImage(); as img) {
+            <img [src]="img" [alt]="prod.name" />
+          } @else {
+            <div class="media-placeholder">Sem foto disponível</div>
+          }
+        </div>
+        @if (galleryItems().length > 1) {
+          <div class="gallery-thumbs">
+            @for (item of galleryItems(); track item.key) {
+              <button
+                type="button"
+                class="thumb-btn"
+                [class.active]="isThumbnailActive(item)"
+                [attr.aria-pressed]="isThumbnailActive(item)"
+                [title]="item.label"
+                (click)="selectThumbnail(item)"
+              >
+                <img [src]="item.imageUrl" [alt]="item.label" loading="lazy" />
+              </button>
+            }
+          </div>
+        }
+      </div>
+
+      <div class="info">
+        <span class="detail-ref">Referência: {{ displayedReference() }}</span>
+        <h1>{{ prod.name }}</h1>
+
+        <div class="detail-price-box">
+          @if (displayedPrice() !== null) {
+            <span class="price-label">Valor estimado</span>
+            <span class="price-value detail-price">{{ displayedPrice() | currency:'BRL':'symbol':'1.2-2':'pt-BR' }}</span>
+          } @else {
+            <span class="price-consult detail-consult">Sob consulta</span>
+          }
+        </div>
+
+        @if (prod.variants.length > 0) {
+          <div class="variants-section">
+            <h2>Variações disponíveis</h2>
+            <div class="variant-chips">
+              @for (variant of prod.variants; track variant.id) {
+                <button
+                  type="button"
+                  class="variant-chip"
+                  [class.active]="isVariantActive(variant)"
+                  [attr.aria-pressed]="isVariantActive(variant)"
+                  (click)="selectVariant(variant)"
+                >
+                  {{ variantLabel(variant) }}
+                </button>
+              }
+            </div>
+
+            @if (selectedVariant(); as sel) {
+              @if (sel.height || sel.width || sel.depth || sel.weightGrams) {
+                <dl class="specs">
+                  @if (sel.height) { <div><dt>Altura</dt><dd>{{ sel.height }} cm</dd></div> }
+                  @if (sel.width) { <div><dt>Largura</dt><dd>{{ sel.width }} cm</dd></div> }
+                  @if (sel.depth) { <div><dt>Profundidade</dt><dd>{{ sel.depth }} cm</dd></div> }
+                  @if (sel.weightGrams) { <div><dt>Peso</dt><dd>{{ sel.weightGrams }} g</dd></div> }
+                </dl>
+              }
+            }
+          </div>
+        }
+
+        <div class="quote-action-box">
+          <div class="qty-row">
+            <label for="product-qty">Quantidade</label>
+            <div class="qty-stepper">
+              <button
+                type="button"
+                class="qty-btn"
+                aria-label="Diminuir quantidade"
+                [disabled]="quantity() <= 1"
+                (click)="adjustQuantity(-1)"
+              >−</button>
+              <input
+                id="product-qty"
+                type="number"
+                min="1"
+                max="1000000"
+                [ngModel]="quantity()"
+                (ngModelChange)="onQuantityInput($event)"
+              />
+              <button
+                type="button"
+                class="qty-btn"
+                aria-label="Aumentar quantidade"
+                (click)="adjustQuantity(1)"
+              >+</button>
+            </div>
+            @if (estimatedLineTotal() !== null) {
+              <span class="qty-total">
+                Estimado: <strong>{{ estimatedLineTotal() | currency:'BRL':'symbol':'1.2-2':'pt-BR' }}</strong>
+              </span>
+            } @else {
+              <span class="qty-total">Valor sob consulta</span>
+            }
+          </div>
+
+          <div class="quote-action-buttons">
+            @if (activeImage()) {
+              <button type="button" class="btn btn-outline customize-btn" (click)="openLogoEditor()">
+                {{ draftCustomization() ? 'Editar personalização' : 'Personalizar com minha logo' }}
+              </button>
+            }
+
+            @if (draftCustomization()) {
+              <button type="button" class="btn btn-link-danger" (click)="clearDraftCustomization()">
+                Remover personalização
+              </button>
+            }
+
+            <button type="button" class="btn btn-primary add-quote-btn" [disabled]="addingToCart()" (click)="addToQuoteCart()">
+              {{ addingToCart() ? 'Adicionando…' : 'Adicionar ao orçamento' }}
+            </button>
+          </div>
+
+          @if (addedFeedback()) {
+            <div class="added-feedback" role="status">
+              <span>Item adicionado ao seu orçamento!</span>
+              <div class="feedback-links">
+                <a routerLink="/meu-orcamento" class="btn btn-primary btn-sm">Ver meu orçamento ({{ cart.itemsCount() }})</a>
+                <a routerLink="/" class="btn btn-outline btn-sm">Continuar navegando</a>
+              </div>
+            </div>
+          }
+        </div>
+
+        @if (prod.description) {
+          <div class="description-section">
+            <h2>Descrição</h2>
+            <p>{{ prod.description }}</p>
+          </div>
+        }
+
+        @if (catalog.company(); as comp) {
+          @if (comp.phone || comp.email) {
+            <div class="contact-card">
+              <strong>Fale com {{ comp.name }}</strong>
+              <p>Entre em contato para confirmar disponibilidade, quantidades e personalização.</p>
+              <div class="contact-lines">
+                @if (comp.phone) { <span>Telefone: {{ comp.phone }}</span> }
+                @if (comp.email) { <span>E-mail: {{ comp.email }}</span> }
+              </div>
+            </div>
+          }
+        }
+      </div>
+    </div>
+    <app-public-logo-editor
+      [open]="editorOpen()"
+      [productName]="prod.name"
+      [productReference]="displayedReference()"
+      [variantId]="selectedVariant()?.id ?? null"
+      [baseImageUrl]="activeImage()"
+      [initialLogoBlob]="draftCustomization()?.logoBlob ?? null"
+      [initialLogoFileName]="draftCustomization()?.logoFileName ?? null"
+      [initialTransform]="draftCustomization()?.transform ?? null"
+      [initialRemoveWhiteBg]="draftCustomization()?.removeWhiteBg ?? false"
+      [initialWhiteBgMode]="draftCustomization()?.whiteBgMode ?? null"
+      [initialCustomTexts]="draftCustomization()?.customTexts ?? null"
+      [initialProductRotation]="draftCustomization()?.productRotation ?? 0"
+      [initialCustomizationElements]="draftCustomization()?.customizationElements ?? null"
+      [initialElementBlobs]="draftCustomization()?.elementBlobs ?? null"
+      (cancelled)="editorOpen.set(false)"
+      (removed)="onLogoRemoved()"
+      (confirmed)="onLogoConfirmed($event)"
+    />
+  }
+</section>
