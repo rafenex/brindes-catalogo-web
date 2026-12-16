@@ -15,11 +15,14 @@ import {
 import { FormsModule } from '@angular/forms';
 import {
   CustomizationElement,
+  DEFAULT_GENERIC_PERSONALIZATION_AREA,
   DEFAULT_LOGO_TRANSFORM,
   DEFAULT_TEXT_FONT,
   FOLHINHA_ART_ELEMENT_IDS,
+  FULL_CANVAS_PERSONALIZATION_BOUNDS,
   FolhinhaArtBuilderInput,
   FolhinhaArtFieldStyleOverride,
+  ImageCropRect,
   LogoTextItem,
   LogoTransform,
   MAX_CUSTOMIZATION_IMAGES,
@@ -28,23 +31,31 @@ import {
   RenderableImageSource,
   TEXT_COLOR_SWATCHES,
   TEXT_FONT_OPTIONS,
+  TEXT_LEADING_ICON_OPTIONS,
+  TextLeadingIcon,
   WhiteBgRemovalMode,
   buildCustomizationElementsFromLegacy,
   buildFolhinhaArtElements,
+  clampCanvasPan,
+  computeCursorAnchoredZoom,
   createCanvasTextMeasurer,
   createProcessedLogoCanvas,
+  ensureCanvasFontLoaded,
   exportMultiElementComposedBlob,
   findMaxFittingFolhinhaFontSize,
   getCustomizationElementBox,
   hitTestTopmostElement,
   isAcceptedLogoFile,
+  normalizeImageCropRect,
   normalizeProductRotation,
+  normalizeTextLeadingIcon,
   prepareCleanedBasePhoto,
   renderMultiElementComposition,
   resolveBasePhotoDimensions,
   resolveFolhinhaPersonalizationStrip,
   resolveWhiteBgMode,
   rotateCustomizationElementsByStep90,
+  rotateProductOrientationStep,
   rotatedDimensions,
 } from '../../core/logo-canvas.util';
 import { PublicCatalogService } from '../../core/public-catalog.service';
@@ -58,6 +69,8 @@ export interface PublicLogoEditorResult {
   whiteBgMode: WhiteBgRemovalMode;
   customTexts: LogoTextItem[];
   productRotation: ProductRotation;
+  productFlipH?: boolean;
+  productFlipV?: boolean;
   customizationElements: CustomizationElement[];
   elementBlobs: Record<string, Blob>;
 }
@@ -70,11 +83,15 @@ interface PublicImageAsset {
   fileName: string;
 }
 
-interface FloatingTextToolbarState {
+interface FloatingElementToolbarState {
+  type: 'TEXT' | 'IMAGE';
   left: number;
   top: number;
   color: string;
   fontFamily: string;
+  whiteBgActive: boolean;
+  leadingIcon: TextLeadingIcon;
+  showIconPicker: boolean;
 }
 
 const MAX_LOGO_BYTES = 10 * 1024 * 1024;
@@ -104,6 +121,8 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
   @Input() initialWhiteBgMode: WhiteBgRemovalMode | null = null;
   @Input() initialCustomTexts: LogoTextItem[] | null = null;
   @Input() initialProductRotation: ProductRotation | null = null;
+  @Input() initialProductFlipH = false;
+  @Input() initialProductFlipV = false;
   @Input() initialCustomizationElements: CustomizationElement[] | null = null;
   @Input() initialElementBlobs: Record<string, Blob> | null = null;
 
@@ -112,6 +131,7 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
   @Output() confirmed = new EventEmitter<PublicLogoEditorResult>();
 
   @ViewChild('stageCanvas') stageCanvasRef?: ElementRef<HTMLCanvasElement>;
+  @ViewChild('cropCanvas') cropCanvasRef?: ElementRef<HTMLCanvasElement>;
   @ViewChild('fileInput') fileInputRef?: ElementRef<HTMLInputElement>;
   @ViewChild('artBuilderFileInput') artBuilderFileInputRef?: ElementRef<HTMLInputElement>;
 
@@ -130,11 +150,35 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
   protected readonly artDraftSelectedId = signal<string | null>(null);
   protected readonly artDraftStyles = signal<Record<string, FolhinhaArtFieldStyleOverride>>({});
   protected readonly productRotation = signal<ProductRotation>(0);
+  protected readonly productFlipH = signal(false);
+  protected readonly productFlipV = signal(false);
+  protected readonly hasProductOrientationChange = computed(
+    () => this.productRotation() !== 0 || this.productFlipH() || this.productFlipV()
+  );
+  protected readonly zoomLevel = signal(1);
+  protected readonly zoomPanX = signal(0);
+  protected readonly zoomPanY = signal(0);
+  protected readonly zoomPercent = computed(() => Math.round(this.zoomLevel() * 100));
+  protected readonly cropModalOpen = signal(false);
+  protected readonly cropRect = signal<ImageCropRect>({ x: 0, y: 0, w: 1, h: 1 });
+  protected readonly cropTargetId = signal<string | null>(null);
+  protected readonly cropTargetInArtBuilder = signal(false);
+  protected readonly artLogoWhiteBgMode = computed<WhiteBgRemovalMode>(
+    () => this.artDraftStyles()[FOLHINHA_ART_ELEMENT_IDS.logoImage]?.whiteBgMode ?? 'NONE'
+  );
+  protected readonly artPhoneIcon = computed<TextLeadingIcon>(
+    () => normalizeTextLeadingIcon(this.artDraftStyles()[FOLHINHA_ART_ELEMENT_IDS.phone]?.leadingIcon)
+  );
+  protected readonly artLogoSizePercent = computed(() => {
+    const logoEl = this.artDraftElements().find(el => el.id === FOLHINHA_ART_ELEMENT_IDS.logoImage);
+    return Math.round((logoEl?.scale ?? DEFAULT_LOGO_TRANSFORM.scale) * 100);
+  });
   protected readonly elements = signal<CustomizationElement[]>([]);
   protected readonly selectedElementId = signal<string | null>(null);
-  protected readonly floatingTextToolbar = signal<FloatingTextToolbarState | null>(null);
+  protected readonly floatingElementToolbar = signal<FloatingElementToolbarState | null>(null);
   protected readonly colorSwatches = TEXT_COLOR_SWATCHES;
   protected readonly fontOptions = TEXT_FONT_OPTIONS;
+  protected readonly leadingIconOptions = TEXT_LEADING_ICON_OPTIONS;
   protected readonly defaultTextFont = DEFAULT_TEXT_FONT;
   protected readonly maxImages = MAX_CUSTOMIZATION_IMAGES;
   protected readonly maxTexts = MAX_CUSTOMIZATION_TEXTS;
@@ -186,12 +230,18 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     Math.round(this.selectedElement()?.rotation ?? 0)
   );
 
-  protected readonly personalizationStripArea = computed(() =>
-    resolveFolhinhaPersonalizationStrip(this.productReference, this.productReference, this.baseImageUrl)
-  );
+  private readonly productContext = signal<{ reference: string | null; imageUrl: string | null }>({
+    reference: null,
+    imageUrl: null,
+  });
 
-  protected readonly isFolhinhaArtBuilderAvailable = computed(
-    () => this.personalizationStripArea() !== null
+  protected readonly configuredStripArea = computed(() => {
+    const ctx = this.productContext();
+    return resolveFolhinhaPersonalizationStrip(ctx.reference, ctx.reference, ctx.imageUrl);
+  });
+
+  protected readonly personalizationStripArea = computed(
+    () => this.configuredStripArea() ?? DEFAULT_GENERIC_PERSONALIZATION_AREA
   );
 
   protected readonly canApplyArtBuilder = computed(() => {
@@ -212,13 +262,9 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     if (!this.artBuilderOpen()) {
       return [];
     }
-    const stripArea = this.personalizationStripArea();
-    if (!stripArea) {
-      return [];
-    }
     return buildFolhinhaArtElements(
       this.getArtBuilderInput(),
-      stripArea,
+      this.personalizationStripArea(),
       this.artDraftStyles(),
       this.canvasTextMeasurer,
     );
@@ -269,9 +315,20 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
   private artLogoImage: HTMLImageElement | null = null;
   private artLogoCutoutCanvas: HTMLCanvasElement | null = null;
   private readonly imageAssets = new Map<string, PublicImageAsset>();
-  private dragMode: 'move' | 'scale' | 'rotate' | null = null;
+  private dragMode: 'move' | 'scale' | 'rotate' | 'pan' | null = null;
   private activePointerId: number | null = null;
   private artDraftDragMoved = false;
+  private panStartCursorX = 0;
+  private panStartCursorY = 0;
+  private panStartOffsetX = 0;
+  private panStartOffsetY = 0;
+  private panMoved = false;
+  private cropSourceImage: HTMLImageElement | HTMLCanvasElement | null = null;
+  private cropDragMode: 'move' | 'nw' | 'ne' | 'sw' | 'se' | null = null;
+  private cropPointerId: number | null = null;
+  private cropDragStartX = 0;
+  private cropDragStartY = 0;
+  private cropStartRect: ImageCropRect = { x: 0, y: 0, w: 1, h: 1 };
   private dragStartX = 0;
   private dragStartY = 0;
   private dragStartPosX = 0.5;
@@ -284,6 +341,12 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
   private tempObjectUrls: string[] = [];
 
   ngOnChanges(changes: SimpleChanges): void {
+    if (changes['open'] || changes['productReference'] || changes['baseImageUrl']) {
+      this.productContext.set({
+        reference: this.productReference,
+        imageUrl: this.baseImageUrl,
+      });
+    }
     if (changes['open'] && this.open) {
       void this.initializeEditor();
     } else if (changes['open'] && !this.open) {
@@ -317,7 +380,7 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
   }
 
   protected openArtBuilder(): void {
-    if (this.loadingBase() || this.exporting() || !this.isFolhinhaArtBuilderAvailable()) {
+    if (this.loadingBase() || this.exporting()) {
       return;
     }
     this.addMenuOpen.set(false);
@@ -332,7 +395,7 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     this.artDraftDragMoved = false;
     this.artBuilderOpen.set(false);
     this.artDraftSelectedId.set(null);
-    this.floatingTextToolbar.set(null);
+    this.floatingElementToolbar.set(null);
     this.errorMessage.set(null);
     this.redraw();
   }
@@ -386,7 +449,21 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
   protected updateArtDraftTextFont(fontFamily: string): void {
     const sel = this.selectedArtDraftElement();
     if (!sel || sel.type !== 'TEXT') return;
-    this.patchArtDraftStyle(sel.id, { fontFamily: fontFamily || DEFAULT_TEXT_FONT });
+    const nextFont = fontFamily || DEFAULT_TEXT_FONT;
+    this.patchArtDraftStyle(sel.id, { fontFamily: nextFont });
+    void ensureCanvasFontLoaded(nextFont).then(() => this.redraw());
+  }
+
+  protected setArtPhoneIcon(icon: TextLeadingIcon): void {
+    this.patchArtDraftStyle(FOLHINHA_ART_ELEMENT_IDS.phone, { leadingIcon: icon });
+  }
+
+  protected onActiveTextIconChange(icon: TextLeadingIcon): void {
+    if (this.artBuilderOpen()) {
+      this.setArtPhoneIcon(icon);
+      return;
+    }
+    this.updateSelectedTextIcon(icon);
   }
 
   protected onActiveTextColorChange(color: string): void {
@@ -403,6 +480,19 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
       return;
     }
     this.updateSelectedTextFont(fontFamily);
+  }
+
+  protected onActiveImageRemoveWhiteToggle(): void {
+    if (this.artBuilderOpen()) {
+      this.toggleArtLogoRemoveWhite();
+      return;
+    }
+    this.toggleRemoveWhite();
+  }
+
+  protected updateArtLogoSize(value: number): void {
+    const clamped = Math.max(5, Math.min(150, Number(value) || 25));
+    this.patchArtDraftStyle(FOLHINHA_ART_ELEMENT_IDS.logoImage, { scale: clamped / 100 });
   }
 
   protected updateArtDraftSize(value: number): void {
@@ -442,30 +532,268 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     requestedFontSize: number,
     currentFontSize: number,
   ): number {
-    const stripArea = this.personalizationStripArea();
-    if (!stripArea) {
-      return Number(Math.max(0.015, Math.min(0.12, requestedFontSize)).toFixed(4));
-    }
+    const configured = this.configuredStripArea();
+    const layoutArea = configured ?? DEFAULT_GENERIC_PERSONALIZATION_AREA;
+    const boundsArea = configured ?? FULL_CANVAS_PERSONALIZATION_BOUNDS;
     return findMaxFittingFolhinhaFontSize(
       id,
       requestedFontSize,
       currentFontSize,
       this.getArtBuilderInput(),
-      stripArea,
+      layoutArea,
       this.artDraftStyles(),
       this.canvasTextMeasurer,
+      boundsArea,
     );
   }
 
-  protected toggleArtDraftImageRemoveWhite(): void {
-    const sel = this.selectedArtDraftElement();
-    if (!sel || sel.type !== 'IMAGE' || !this.artLogoImage) return;
-    const current = resolveWhiteBgMode(sel.whiteBgMode, sel.removeWhiteBg);
-    const nextMode: WhiteBgRemovalMode = current === 'NONE' ? 'BACKGROUND' : 'NONE';
-    if (nextMode === 'BACKGROUND' && !this.artLogoCutoutCanvas) {
-      this.artLogoCutoutCanvas = createProcessedLogoCanvas(this.artLogoImage, 'BACKGROUND');
+  protected toggleArtLogoRemoveWhite(): void {
+    if (!this.artLogoImage) return;
+    const id = FOLHINHA_ART_ELEMENT_IDS.logoImage;
+    const current = this.artDraftStyles()[id]?.whiteBgMode ?? 'NONE';
+    const nextMode: WhiteBgRemovalMode = current === 'NONE' ? 'ALL_WHITE' : 'NONE';
+    if (nextMode === 'ALL_WHITE' && !this.artLogoCutoutCanvas) {
+      this.artLogoCutoutCanvas = createProcessedLogoCanvas(this.artLogoImage, 'ALL_WHITE');
     }
-    this.patchArtDraftStyle(sel.id, { whiteBgMode: nextMode });
+    this.patchArtDraftStyle(id, { whiteBgMode: nextMode });
+  }
+
+  protected openCropForArtLogo(): void {
+    if (!this.artLogoImage) return;
+    const id = FOLHINHA_ART_ELEMENT_IDS.logoImage;
+    const logoEl = this.artDraftElements().find(el => el.id === id);
+    const mode = logoEl
+      ? resolveWhiteBgMode(logoEl.whiteBgMode, logoEl.removeWhiteBg)
+      : this.artLogoWhiteBgMode();
+    this.cropSourceImage =
+      mode !== 'NONE' && this.artLogoCutoutCanvas ? this.artLogoCutoutCanvas : this.artLogoImage;
+    this.cropTargetId.set(id);
+    this.cropTargetInArtBuilder.set(true);
+    this.cropRect.set(normalizeImageCropRect(logoEl ?? this.artDraftStyles()[id]) ?? { x: 0, y: 0, w: 1, h: 1 });
+    this.cropModalOpen.set(true);
+    setTimeout(() => this.redrawCropCanvas(), 0);
+  }
+
+  protected openCropForSelectedImage(): void {
+    if (this.artBuilderOpen()) {
+      const sel = this.selectedArtDraftElement();
+      if (!sel || sel.type !== 'IMAGE' || !this.artLogoImage) return;
+      const mode = resolveWhiteBgMode(sel.whiteBgMode, sel.removeWhiteBg);
+      this.cropSourceImage =
+        mode !== 'NONE' && this.artLogoCutoutCanvas ? this.artLogoCutoutCanvas : this.artLogoImage;
+      this.cropTargetId.set(sel.id);
+      this.cropTargetInArtBuilder.set(true);
+      this.cropRect.set(normalizeImageCropRect(sel) ?? { x: 0, y: 0, w: 1, h: 1 });
+      this.cropModalOpen.set(true);
+      setTimeout(() => this.redrawCropCanvas(), 0);
+      return;
+    }
+
+    const sel = this.selectedElement();
+    if (!sel || sel.type !== 'IMAGE') return;
+    const asset = this.imageAssets.get(sel.id);
+    if (!asset) return;
+    const mode = resolveWhiteBgMode(sel.whiteBgMode, sel.removeWhiteBg);
+    this.cropSourceImage =
+      mode === 'BACKGROUND' && asset.backgroundCutoutCanvas
+        ? asset.backgroundCutoutCanvas
+        : mode === 'ALL_WHITE' && asset.allWhiteCutoutCanvas
+          ? asset.allWhiteCutoutCanvas
+          : asset.originalImage;
+    this.cropTargetId.set(sel.id);
+    this.cropTargetInArtBuilder.set(false);
+    this.cropRect.set(normalizeImageCropRect(sel) ?? { x: 0, y: 0, w: 1, h: 1 });
+    this.cropModalOpen.set(true);
+    setTimeout(() => this.redrawCropCanvas(), 0);
+  }
+
+  protected applyCrop(): void {
+    const id = this.cropTargetId();
+    if (!id) {
+      this.cancelCrop();
+      return;
+    }
+    const r = this.cropRect();
+    const normalized = normalizeImageCropRect({ cropX: r.x, cropY: r.y, cropW: r.w, cropH: r.h });
+    const patch = normalized
+      ? { cropX: normalized.x, cropY: normalized.y, cropW: normalized.w, cropH: normalized.h }
+      : { cropX: null, cropY: null, cropW: null, cropH: null };
+
+    if (this.cropTargetInArtBuilder()) {
+      this.patchArtDraftStyle(id, patch);
+    } else {
+      this.elements.update(list => list.map(el => (el.id === id ? { ...el, ...patch } : el)));
+      this.redraw();
+    }
+    this.cancelCrop();
+  }
+
+  protected resetCropToFullImage(): void {
+    this.cropRect.set({ x: 0, y: 0, w: 1, h: 1 });
+    this.applyCrop();
+  }
+
+  protected cancelCrop(): void {
+    this.cropDragMode = null;
+    this.cropPointerId = null;
+    this.cropSourceImage = null;
+    this.cropModalOpen.set(false);
+    this.cropTargetId.set(null);
+  }
+
+  protected onCropPointerDown(event: PointerEvent): void {
+    const canvas = this.cropCanvasRef?.nativeElement;
+    if (!canvas || !this.cropSourceImage) return;
+    const pt = this.getCanvasViewportPoint(event, canvas);
+    const r = this.cropRect();
+    const rx = r.x * canvas.width;
+    const ry = r.y * canvas.height;
+    const rw = r.w * canvas.width;
+    const rh = r.h * canvas.height;
+    const hitR = 16;
+
+    const corners: Array<{ mode: 'nw' | 'ne' | 'sw' | 'se'; x: number; y: number }> = [
+      { mode: 'nw', x: rx, y: ry },
+      { mode: 'ne', x: rx + rw, y: ry },
+      { mode: 'sw', x: rx, y: ry + rh },
+      { mode: 'se', x: rx + rw, y: ry + rh },
+    ];
+    let mode: 'move' | 'nw' | 'ne' | 'sw' | 'se' | null = null;
+    for (const c of corners) {
+      if (Math.hypot(pt.x - c.x, pt.y - c.y) <= hitR) {
+        mode = c.mode;
+        break;
+      }
+    }
+    if (!mode && pt.x >= rx && pt.x <= rx + rw && pt.y >= ry && pt.y <= ry + rh) {
+      mode = 'move';
+    }
+    if (!mode) return;
+
+    this.cropDragMode = mode;
+    this.cropPointerId = event.pointerId;
+    this.cropDragStartX = pt.x;
+    this.cropDragStartY = pt.y;
+    this.cropStartRect = { ...r };
+    canvas.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+  }
+
+  protected onCropPointerMove(event: PointerEvent): void {
+    if (!this.cropDragMode || this.cropPointerId !== event.pointerId) return;
+    const canvas = this.cropCanvasRef?.nativeElement;
+    if (!canvas) return;
+    const pt = this.getCanvasViewportPoint(event, canvas);
+    const dx = (pt.x - this.cropDragStartX) / Math.max(1, canvas.width);
+    const dy = (pt.y - this.cropDragStartY) / Math.max(1, canvas.height);
+    const s = this.cropStartRect;
+    const minSize = 0.05;
+
+    let x = s.x;
+    let y = s.y;
+    let w = s.w;
+    let h = s.h;
+
+    if (this.cropDragMode === 'move') {
+      x = Math.max(0, Math.min(1 - s.w, s.x + dx));
+      y = Math.max(0, Math.min(1 - s.h, s.y + dy));
+    } else {
+      const right = s.x + s.w;
+      const bottom = s.y + s.h;
+      if (this.cropDragMode === 'nw' || this.cropDragMode === 'sw') {
+        x = Math.max(0, Math.min(right - minSize, s.x + dx));
+        w = right - x;
+      }
+      if (this.cropDragMode === 'ne' || this.cropDragMode === 'se') {
+        w = Math.max(minSize, Math.min(1 - s.x, s.w + dx));
+      }
+      if (this.cropDragMode === 'nw' || this.cropDragMode === 'ne') {
+        y = Math.max(0, Math.min(bottom - minSize, s.y + dy));
+        h = bottom - y;
+      }
+      if (this.cropDragMode === 'sw' || this.cropDragMode === 'se') {
+        h = Math.max(minSize, Math.min(1 - s.y, s.h + dy));
+      }
+    }
+
+    this.cropRect.set({
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+      w: Number(w.toFixed(4)),
+      h: Number(h.toFixed(4)),
+    });
+    this.redrawCropCanvas();
+  }
+
+  protected onCropPointerUp(event: PointerEvent): void {
+    if (this.cropPointerId !== event.pointerId) return;
+    const canvas = this.cropCanvasRef?.nativeElement;
+    if (canvas && canvas.hasPointerCapture?.(event.pointerId)) {
+      canvas.releasePointerCapture(event.pointerId);
+    }
+    this.cropDragMode = null;
+    this.cropPointerId = null;
+  }
+
+  private redrawCropCanvas(): void {
+    const canvas = this.cropCanvasRef?.nativeElement;
+    const src = this.cropSourceImage;
+    if (!canvas || !src) return;
+    const dims = resolveBasePhotoDimensions(src);
+    const ratio = Math.min(420 / dims.width, 320 / dims.height);
+    const width = Math.max(160, Math.round(dims.width * ratio));
+    const height = Math.max(120, Math.round(dims.height * ratio));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Light checkerboard background so transparent/white margins are visible
+    const tile = 12;
+    for (let y = 0; y < height; y += tile) {
+      for (let x = 0; x < width; x += tile) {
+        ctx.fillStyle = ((x / tile + y / tile) % 2 === 0) ? '#f1f5f9' : '#e2e8f0';
+        ctx.fillRect(x, y, tile, tile);
+      }
+    }
+
+    ctx.drawImage(src, 0, 0, width, height);
+
+    const r = this.cropRect();
+    const rx = r.x * width;
+    const ry = r.y * height;
+    const rw = r.w * width;
+    const rh = r.h * height;
+
+    // Darken outside crop rectangle
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
+    ctx.fillRect(0, 0, width, ry);
+    ctx.fillRect(0, ry + rh, width, height - (ry + rh));
+    ctx.fillRect(0, ry, rx, rh);
+    ctx.fillRect(rx + rw, ry, width - (rx + rw), rh);
+
+    // Selection frame + corner handles
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(rx, ry, rw, rh);
+
+    const corners = [
+      { x: rx, y: ry },
+      { x: rx + rw, y: ry },
+      { x: rx, y: ry + rh },
+      { x: rx + rw, y: ry + rh },
+    ];
+    for (const c of corners) {
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
   }
 
   private patchArtDraftStyle(id: string, patch: FolhinhaArtFieldStyleOverride): void {
@@ -494,6 +822,11 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     this.artLogoImage = null;
     this.artLogoCutoutCanvas = null;
     this.artLogoFileName.set(null);
+    this.artDraftStyles.update(current => {
+      const next = { ...current };
+      delete next[FOLHINHA_ART_ELEMENT_IDS.logoImage];
+      return next;
+    });
     this.syncArtDraftSelection();
     this.redraw();
   }
@@ -520,7 +853,13 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
       this.artLogoImage = img;
       const existingMode = this.artDraftStyles()[FOLHINHA_ART_ELEMENT_IDS.logoImage]?.whiteBgMode ?? 'NONE';
       this.artLogoCutoutCanvas =
-        existingMode === 'BACKGROUND' ? createProcessedLogoCanvas(img, 'BACKGROUND') : null;
+        existingMode !== 'NONE' ? createProcessedLogoCanvas(img, existingMode) : null;
+      this.patchArtDraftStyle(FOLHINHA_ART_ELEMENT_IDS.logoImage, {
+        cropX: null,
+        cropY: null,
+        cropW: null,
+        cropH: null,
+      });
       this.artLogoFileName.set(file.name || 'logo.png');
       this.redraw();
     } catch {
@@ -547,9 +886,12 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
         originalImage: this.artLogoImage,
         backgroundCutoutCanvas:
           mode === 'BACKGROUND'
-            ? (this.artLogoCutoutCanvas ?? createProcessedLogoCanvas(this.artLogoImage, 'BACKGROUND'))
+            ? createProcessedLogoCanvas(this.artLogoImage, 'BACKGROUND')
             : null,
-        allWhiteCutoutCanvas: null,
+        allWhiteCutoutCanvas:
+          mode === 'ALL_WHITE'
+            ? (this.artLogoCutoutCanvas ?? createProcessedLogoCanvas(this.artLogoImage, 'ALL_WHITE'))
+            : null,
         blob: this.artLogoBlob,
         fileName: logoEl.fileName || 'logo.png',
       });
@@ -659,10 +1001,25 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
   protected updateSelectedTextFont(fontFamily: string): void {
     const id = this.selectedElementId();
     if (!id) return;
+    const nextFont = fontFamily || DEFAULT_TEXT_FONT;
     this.elements.update(list =>
       list.map(el =>
         el.id === id && el.type === 'TEXT'
-          ? { ...el, fontFamily: fontFamily || DEFAULT_TEXT_FONT }
+          ? { ...el, fontFamily: nextFont }
+          : el
+      )
+    );
+    this.redraw();
+    void ensureCanvasFontLoaded(nextFont).then(() => this.redraw());
+  }
+
+  protected updateSelectedTextIcon(icon: TextLeadingIcon): void {
+    const id = this.selectedElementId();
+    if (!id) return;
+    this.elements.update(list =>
+      list.map(el =>
+        el.id === id && el.type === 'TEXT'
+          ? { ...el, leadingIcon: icon }
           : el
       )
     );
@@ -676,9 +1033,9 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     if (!asset) return;
 
     const current = resolveWhiteBgMode(sel.whiteBgMode, sel.removeWhiteBg);
-    const nextMode: WhiteBgRemovalMode = current === 'NONE' ? 'BACKGROUND' : 'NONE';
-    if (nextMode === 'BACKGROUND' && !asset.backgroundCutoutCanvas) {
-      asset.backgroundCutoutCanvas = createProcessedLogoCanvas(asset.originalImage, 'BACKGROUND');
+    const nextMode: WhiteBgRemovalMode = current === 'NONE' ? 'ALL_WHITE' : 'NONE';
+    if (nextMode === 'ALL_WHITE' && !asset.allWhiteCutoutCanvas) {
+      asset.allWhiteCutoutCanvas = createProcessedLogoCanvas(asset.originalImage, 'ALL_WHITE');
     }
     this.elements.update(list =>
       list.map(el =>
@@ -730,6 +1087,52 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     this.redraw();
   }
 
+  protected resetZoom(): void {
+    this.zoomLevel.set(1);
+    this.zoomPanX.set(0);
+    this.zoomPanY.set(0);
+    this.redraw();
+  }
+
+  protected onCanvasWheel(event: WheelEvent): void {
+    if (!this.baseImage || event.deltaY === 0) {
+      return;
+    }
+    if (this.zoomLevel() <= 1 && event.deltaY > 0) {
+      return;
+    }
+    const canvas = this.stageCanvasRef?.nativeElement;
+    if (!canvas) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / Math.max(1, rect.width);
+    const scaleY = canvas.height / Math.max(1, rect.height);
+    const cursorX = (event.clientX - rect.left) * scaleX;
+    const cursorY = (event.clientY - rect.top) * scaleY;
+
+    const next = computeCursorAnchoredZoom(
+      {
+        zoom: this.zoomLevel(),
+        panX: this.zoomPanX(),
+        panY: this.zoomPanY(),
+      },
+      cursorX,
+      cursorY,
+      canvas.width,
+      canvas.height,
+      event.deltaY,
+    );
+
+    this.zoomLevel.set(next.zoom);
+    this.zoomPanX.set(next.panX);
+    this.zoomPanY.set(next.panY);
+    this.redraw();
+  }
+
   protected rotateProductLeft(): void {
     this.rotateProductBy(-1);
   }
@@ -738,13 +1141,29 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     this.rotateProductBy(1);
   }
 
+  protected toggleProductFlipH(): void {
+    if (!this.baseImage) return;
+    this.productFlipH.update(v => !v);
+    this.redraw();
+  }
+
+  protected toggleProductFlipV(): void {
+    if (!this.baseImage) return;
+    this.productFlipV.update(v => !v);
+    this.redraw();
+  }
+
   protected resetProductOrientation(): void {
     const current = this.productRotation();
-    if (current === 0) return;
-    const stepsClockwise = ((360 - current) / 90) % 4;
-    for (let i = 0; i < stepsClockwise; i++) {
-      this.rotateProductBy(1);
+    if (current !== 0) {
+      const stepsClockwise = ((360 - current) / 90) % 4;
+      for (let i = 0; i < stepsClockwise; i++) {
+        this.rotateProductBy(1);
+      }
     }
+    this.productFlipH.set(false);
+    this.productFlipV.set(false);
+    this.redraw();
   }
 
   private rotateProductBy(direction: 1 | -1): void {
@@ -762,7 +1181,20 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
       this.elements(),
     );
     this.elements.set(rotated);
-    this.productRotation.set(normalizeProductRotation(this.productRotation() + (direction === 1 ? 90 : -90)));
+    const next = rotateProductOrientationStep(
+      {
+        rotation: this.productRotation(),
+        flipH: this.productFlipH(),
+        flipV: this.productFlipV(),
+      },
+      direction,
+    );
+    this.productRotation.set(next.rotation);
+    this.productFlipH.set(next.flipH);
+    this.productFlipV.set(next.flipV);
+    this.zoomLevel.set(1);
+    this.zoomPanX.set(0);
+    this.zoomPanY.set(0);
     this.redraw();
   }
 
@@ -824,6 +1256,8 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     if (!ctx) return;
 
     const pt = this.getCanvasPoint(event, canvas);
+    const invZoom = 1 / Math.max(1, this.zoomLevel());
+    const handleHitRadius = (HANDLE_RADIUS + 8) * invZoom;
 
     if (this.artBuilderOpen()) {
       const draftElements = this.artDraftElements();
@@ -841,7 +1275,7 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
             { x: halfW, y: halfH },
             { x: -halfW, y: halfH },
           ];
-          if (corners.some(c => Math.hypot(local.x - c.x, local.y - c.y) <= HANDLE_RADIUS + 8)) {
+          if (corners.some(c => Math.hypot(local.x - c.x, local.y - c.y) <= handleHitRadius)) {
             this.beginDrag(event, canvas, 'scale', pt, draftSel, selBox);
             return;
           }
@@ -856,6 +1290,10 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
           this.beginDrag(event, canvas, 'move', pt, hit, box);
         }
         this.redraw();
+        return;
+      }
+      if (this.zoomLevel() > 1) {
+        this.beginPan(event, canvas);
         return;
       }
       if (this.artDraftSelectedId() !== null) {
@@ -874,8 +1312,8 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
         const local = this.toLocalCoords(pt.x, pt.y, selBox.cx, selBox.cy, selBox.rotationRad);
         const halfW = selBox.width / 2;
         const halfH = selBox.height / 2;
-        const rotHandleY = -(halfH + ROTATE_HANDLE_OFFSET);
-        if (Math.hypot(local.x, local.y - rotHandleY) <= HANDLE_RADIUS + 8) {
+        const rotHandleY = -(halfH + ROTATE_HANDLE_OFFSET * invZoom);
+        if (Math.hypot(local.x, local.y - rotHandleY) <= handleHitRadius) {
           this.beginDrag(event, canvas, 'rotate', pt, selected, selBox);
           return;
         }
@@ -885,7 +1323,7 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
           { x: halfW, y: halfH },
           { x: -halfW, y: halfH },
         ];
-        if (corners.some(c => Math.hypot(local.x - c.x, local.y - c.y) <= HANDLE_RADIUS + 8)) {
+        if (corners.some(c => Math.hypot(local.x - c.x, local.y - c.y) <= handleHitRadius)) {
           this.beginDrag(event, canvas, 'scale', pt, selected, selBox);
           return;
         }
@@ -903,6 +1341,11 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
       return;
     }
 
+    if (this.zoomLevel() > 1) {
+      this.beginPan(event, canvas);
+      return;
+    }
+
     if (this.selectedElementId() !== null) {
       this.selectedElementId.set(null);
       this.redraw();
@@ -914,12 +1357,33 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     const canvas = this.stageCanvasRef?.nativeElement;
     if (!canvas) return;
 
+    if (this.dragMode === 'pan') {
+      const vp = this.getCanvasViewportPoint(event, canvas);
+      const dx = vp.x - this.panStartCursorX;
+      const dy = vp.y - this.panStartCursorY;
+      if (!this.panMoved && Math.hypot(dx, dy) >= 2) {
+        this.panMoved = true;
+      }
+      const clamped = clampCanvasPan(
+        this.panStartOffsetX + dx,
+        this.panStartOffsetY + dy,
+        canvas.width,
+        canvas.height,
+        this.zoomLevel(),
+      );
+      this.zoomPanX.set(clamped.panX);
+      this.zoomPanY.set(clamped.panY);
+      this.redraw();
+      return;
+    }
+
     if (this.artBuilderOpen()) {
       const draftSel = this.selectedArtDraftElement();
       if (!draftSel) return;
       const pt = this.getCanvasPoint(event, canvas);
       if (this.dragMode === 'move') {
-        if (!this.artDraftDragMoved && Math.hypot(pt.x - this.dragStartX, pt.y - this.dragStartY) < 2) {
+        const threshold = 2 / Math.max(1, this.zoomLevel());
+        if (!this.artDraftDragMoved && Math.hypot(pt.x - this.dragStartX, pt.y - this.dragStartY) < threshold) {
           return;
         }
         this.artDraftDragMoved = true;
@@ -1009,9 +1473,22 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     if (canvas && canvas.hasPointerCapture?.(event.pointerId)) {
       canvas.releasePointerCapture(event.pointerId);
     }
+    const wasTapOnEmptyWhileZoomed = this.dragMode === 'pan' && !this.panMoved;
     this.dragMode = null;
     this.activePointerId = null;
     this.artDraftDragMoved = false;
+    this.panMoved = false;
+    if (wasTapOnEmptyWhileZoomed) {
+      if (this.artBuilderOpen()) {
+        if (this.artDraftSelectedId() !== null) {
+          this.artDraftSelectedId.set(null);
+          this.redraw();
+        }
+      } else if (this.selectedElementId() !== null) {
+        this.selectedElementId.set(null);
+        this.redraw();
+      }
+    }
   }
 
   protected async confirm(): Promise<void> {
@@ -1037,6 +1514,10 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
           rotation: Number((el.rotation ?? 0).toFixed(2)),
           removeWhiteBg: mode !== 'NONE',
           whiteBgMode: mode,
+          cropX: normalizeImageCropRect(el)?.x ?? null,
+          cropY: normalizeImageCropRect(el)?.y ?? null,
+          cropW: normalizeImageCropRect(el)?.w ?? null,
+          cropH: normalizeImageCropRect(el)?.h ?? null,
         });
       } else {
         const text = (el.text || '').trim();
@@ -1050,6 +1531,7 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
           fontSize: Number((el.fontSize ?? 0.055).toFixed(4)),
           color: el.color || '#111827',
           fontFamily: el.fontFamily || DEFAULT_TEXT_FONT,
+          leadingIcon: normalizeTextLeadingIcon(el.leadingIcon),
           rotation: Number((el.rotation ?? 0).toFixed(2)),
         });
       }
@@ -1063,12 +1545,21 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     this.exporting.set(true);
     this.errorMessage.set(null);
     try {
+      const fontsToLoad = new Set(
+        validElements
+          .filter(el => el.type === 'TEXT')
+          .map(el => el.fontFamily || DEFAULT_TEXT_FONT)
+      );
+      await Promise.all(Array.from(fontsToLoad).map(f => ensureCanvasFontLoaded(f, 36)));
+
       const imageSources = this.buildImageSourcesMap();
       const composedBlob = await exportMultiElementComposedBlob(
         this.baseImage,
         validElements,
         imageSources,
         this.productRotation(),
+        this.productFlipH(),
+        this.productFlipV(),
       );
 
       const firstImg = validElements.find(el => el.type === 'IMAGE') ?? null;
@@ -1088,6 +1579,7 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
           color: el.color || '#111827',
           rotation: el.rotation ?? 0,
           fontFamily: el.fontFamily || DEFAULT_TEXT_FONT,
+          leadingIcon: normalizeTextLeadingIcon(el.leadingIcon),
         }));
 
       this.confirmed.emit({
@@ -1106,6 +1598,8 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
         whiteBgMode: firstMode,
         customTexts: derivedTexts,
         productRotation: this.productRotation(),
+        productFlipH: this.productFlipH(),
+        productFlipV: this.productFlipV(),
         customizationElements: validElements,
         elementBlobs,
       });
@@ -1135,7 +1629,7 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     this.artAddress.set('');
     this.artDraftSelectedId.set(null);
     this.artDraftStyles.set({});
-    this.floatingTextToolbar.set(null);
+    this.floatingElementToolbar.set(null);
     this.artLogoBlob = null;
     this.artLogoImage = null;
     this.artLogoCutoutCanvas = null;
@@ -1144,6 +1638,12 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     this.imageAssets.clear();
     this.selectedElementId.set(null);
     this.productRotation.set(normalizeProductRotation(this.initialProductRotation));
+    this.productFlipH.set(Boolean(this.initialProductFlipH));
+    this.productFlipV.set(Boolean(this.initialProductFlipV));
+    this.zoomLevel.set(1);
+    this.zoomPanX.set(0);
+    this.zoomPanY.set(0);
+    this.cancelCrop();
 
     const restoredElements = buildCustomizationElementsFromLegacy({
       customizationElements: this.initialCustomizationElements,
@@ -1202,6 +1702,15 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
       this.selectedElementId.set(hydratedElements[hydratedElements.length - 1].id);
     }
 
+    const restoredFonts = new Set(
+      hydratedElements
+        .filter(el => el.type === 'TEXT' && el.fontFamily)
+        .map(el => el.fontFamily as string)
+    );
+    if (restoredFonts.size > 0) {
+      await Promise.all(Array.from(restoredFonts).map(f => ensureCanvasFontLoaded(f, 24)));
+    }
+
     this.loadingBase.set(false);
     setTimeout(() => this.redraw(), 0);
   }
@@ -1246,7 +1755,7 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     if (draftLogoEl && this.artLogoImage) {
       const mode = resolveWhiteBgMode(draftLogoEl.whiteBgMode, draftLogoEl.removeWhiteBg);
       const source =
-        mode === 'BACKGROUND' && this.artLogoCutoutCanvas
+        mode !== 'NONE' && this.artLogoCutoutCanvas
           ? this.artLogoCutoutCanvas
           : this.artLogoImage;
       map.set(draftLogoEl.id, {
@@ -1303,6 +1812,18 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const zoom = this.zoomLevel();
+    const panX = this.zoomPanX();
+    const panY = this.zoomPanY();
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.save();
+    if (zoom > 1) {
+      ctx.translate(panX, panY);
+      ctx.scale(zoom, zoom);
+    }
+
     if (this.artBuilderOpen()) {
       const draftElements = this.artDraftElements();
       const draftSources = this.buildArtDraftImageSourcesMap(draftElements);
@@ -1314,19 +1835,22 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
         draftElements,
         draftSources,
         this.productRotation(),
+        this.productFlipH(),
+        this.productFlipV(),
       );
       const draftSel = this.selectedArtDraftElement();
       if (draftSel) {
         const box = getCustomizationElementBox(ctx, draftSel, width, height, draftSources);
         if (box) {
-          this.drawSelectionHandles(ctx, box.cx, box.cy, box.width, box.height, box.rotationRad, false);
-          this.updateFloatingTextToolbar(draftSel, box, canvas);
+          this.drawSelectionHandles(ctx, box.cx, box.cy, box.width, box.height, box.rotationRad, false, zoom);
+          this.updateFloatingElementToolbar(draftSel, box, canvas);
         } else {
-          this.floatingTextToolbar.set(null);
+          this.floatingElementToolbar.set(null);
         }
       } else {
-        this.floatingTextToolbar.set(null);
+        this.floatingElementToolbar.set(null);
       }
+      ctx.restore();
       return;
     }
 
@@ -1339,53 +1863,61 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
       this.elements(),
       imageSources,
       this.productRotation(),
+      this.productFlipH(),
+      this.productFlipV(),
     );
 
     const sel = this.selectedElement();
     if (sel) {
       const box = getCustomizationElementBox(ctx, sel, width, height, imageSources);
       if (box) {
-        this.drawSelectionHandles(ctx, box.cx, box.cy, box.width, box.height, box.rotationRad, true);
-        this.updateFloatingTextToolbar(sel, box, canvas);
+        this.drawSelectionHandles(ctx, box.cx, box.cy, box.width, box.height, box.rotationRad, true, zoom);
+        this.updateFloatingElementToolbar(sel, box, canvas);
       } else {
-        this.floatingTextToolbar.set(null);
+        this.floatingElementToolbar.set(null);
       }
     } else {
-      this.floatingTextToolbar.set(null);
+      this.floatingElementToolbar.set(null);
     }
+    ctx.restore();
   }
 
-  private updateFloatingTextToolbar(
+  private updateFloatingElementToolbar(
     el: CustomizationElement,
     box: { cx: number; cy: number; width: number; height: number },
     canvas: HTMLCanvasElement,
   ): void {
-    if (el.type !== 'TEXT') {
-      this.floatingTextToolbar.set(null);
-      return;
-    }
     const displayW = canvas.clientWidth || canvas.width;
     const displayH = canvas.clientHeight || canvas.height;
     const scaleX = displayW / Math.max(1, canvas.width);
     const scaleY = displayH / Math.max(1, canvas.height);
 
-    const cssCx = box.cx * scaleX;
-    const cssTop = (box.cy - box.height / 2) * scaleY;
-    const cssBottom = (box.cy + box.height / 2) * scaleY;
+    const zoom = this.zoomLevel();
+    const panX = this.zoomPanX();
+    const panY = this.zoomPanY();
+
+    const cssCx = (box.cx * zoom + panX) * scaleX;
+    const cssTop = ((box.cy - box.height / 2) * zoom + panY) * scaleY;
+    const cssBottom = ((box.cy + box.height / 2) * zoom + panY) * scaleY;
 
     const toolbarHeight = 42;
     const halfToolbarW = Math.min(138, Math.max(80, displayW / 2 - 8));
     const left = Math.max(halfToolbarW + 6, Math.min(displayW - halfToolbarW - 6, cssCx));
     const preferBelow = cssBottom + 12 + toolbarHeight <= displayH;
-    const top = preferBelow
-      ? cssBottom + 12
-      : Math.max(6, cssTop - toolbarHeight - 12);
+    const rawTop = preferBelow ? cssBottom + 12 : cssTop - toolbarHeight - 12;
+    const top = Math.max(6, Math.min(displayH - toolbarHeight - 6, rawTop));
 
-    this.floatingTextToolbar.set({
+    this.floatingElementToolbar.set({
+      type: el.type,
       left: Math.round(left),
       top: Math.round(top),
       color: el.color || '#111827',
       fontFamily: el.fontFamily || DEFAULT_TEXT_FONT,
+      whiteBgActive: el.type === 'IMAGE' && resolveWhiteBgMode(el.whiteBgMode, el.removeWhiteBg) !== 'NONE',
+      leadingIcon: normalizeTextLeadingIcon(el.leadingIcon),
+      showIconPicker:
+        el.type === 'TEXT' &&
+        (el.id === FOLHINHA_ART_ELEMENT_IDS.phone || normalizeTextLeadingIcon(el.leadingIcon) !== 'NONE'),
     });
   }
 
@@ -1397,23 +1929,28 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     height: number,
     rotationRad: number,
     includeRotateHandle = true,
+    zoom = 1,
   ): void {
+    const inv = 1 / Math.max(1, zoom);
     const halfW = width / 2;
     const halfH = height / 2;
+    const rotOffset = ROTATE_HANDLE_OFFSET * inv;
+    const cornerRadius = (HANDLE_RADIUS - 1) * inv;
+    const rotateRadius = HANDLE_RADIUS * inv;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(rotationRad);
 
     ctx.strokeStyle = '#2563eb';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.5 * inv;
+    ctx.setLineDash([5 * inv, 4 * inv]);
     ctx.strokeRect(-halfW, -halfH, width, height);
     ctx.setLineDash([]);
 
     if (includeRotateHandle) {
       ctx.beginPath();
       ctx.moveTo(0, -halfH);
-      ctx.lineTo(0, -(halfH + ROTATE_HANDLE_OFFSET));
+      ctx.lineTo(0, -(halfH + rotOffset));
       ctx.stroke();
     }
 
@@ -1425,21 +1962,21 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     ];
     for (const c of corners) {
       ctx.beginPath();
-      ctx.arc(c.x, c.y, HANDLE_RADIUS - 1, 0, Math.PI * 2);
+      ctx.arc(c.x, c.y, cornerRadius, 0, Math.PI * 2);
       ctx.fillStyle = '#ffffff';
       ctx.fill();
       ctx.strokeStyle = '#2563eb';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2 * inv;
       ctx.stroke();
     }
 
     if (includeRotateHandle) {
       ctx.beginPath();
-      ctx.arc(0, -(halfH + ROTATE_HANDLE_OFFSET), HANDLE_RADIUS, 0, Math.PI * 2);
+      ctx.arc(0, -(halfH + rotOffset), rotateRadius, 0, Math.PI * 2);
       ctx.fillStyle = '#2563eb';
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2 * inv;
       ctx.stroke();
     }
 
@@ -1470,13 +2007,35 @@ export class PublicLogoEditor implements OnChanges, OnDestroy {
     event.preventDefault();
   }
 
-  private getCanvasPoint(event: PointerEvent, canvas: HTMLCanvasElement): { x: number; y: number } {
+  private beginPan(event: PointerEvent, canvas: HTMLCanvasElement): void {
+    const vp = this.getCanvasViewportPoint(event, canvas);
+    this.dragMode = 'pan';
+    this.activePointerId = event.pointerId;
+    this.panStartCursorX = vp.x;
+    this.panStartCursorY = vp.y;
+    this.panStartOffsetX = this.zoomPanX();
+    this.panStartOffsetY = this.zoomPanY();
+    this.panMoved = false;
+    canvas.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+  }
+
+  private getCanvasViewportPoint(event: PointerEvent, canvas: HTMLCanvasElement): { x: number; y: number } {
     const rect = canvas.getBoundingClientRect();
     const scaleX = canvas.width / Math.max(1, rect.width);
     const scaleY = canvas.height / Math.max(1, rect.height);
     return {
       x: (event.clientX - rect.left) * scaleX,
       y: (event.clientY - rect.top) * scaleY,
+    };
+  }
+
+  private getCanvasPoint(event: PointerEvent, canvas: HTMLCanvasElement): { x: number; y: number } {
+    const vp = this.getCanvasViewportPoint(event, canvas);
+    const zoom = Math.max(1, this.zoomLevel());
+    return {
+      x: (vp.x - this.zoomPanX()) / zoom,
+      y: (vp.y - this.zoomPanY()) / zoom,
     };
   }
 

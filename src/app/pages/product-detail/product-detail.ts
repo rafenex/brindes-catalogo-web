@@ -7,7 +7,6 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { PublicLogoEditor, PublicLogoEditorResult } from '../../components/public-logo-editor/public-logo-editor';
 import {
   buildCustomizationElementsFromLegacy,
-  isSharedFolhinhaCustomizationProduct,
   normalizeProductRotation,
   recomposeCustomizationForBasePhoto,
 } from '../../core/logo-canvas.util';
@@ -277,10 +276,6 @@ export class ProductDetailPage implements OnInit, OnDestroy {
     if (!currentDraft) {
       return;
     }
-    if (!isSharedFolhinhaCustomizationProduct(this.product()?.reference, nextReference, nextImageUrl)) {
-      this.clearDraftCustomization();
-      return;
-    }
     this.scheduleDraftRecomposition(currentDraft, nextVariantId, nextImageUrl, nextReference);
   }
 
@@ -323,6 +318,8 @@ export class ProductDetailPage implements OnInit, OnDestroy {
             tempUrls.push(objUrl);
             return this.loadUrlAsImage(objUrl, false);
           },
+          Boolean(draftSnapshot.productFlipH),
+          Boolean(draftSnapshot.productFlipV),
         );
         if (seq !== this.recompositionSeq) {
           return;

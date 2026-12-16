@@ -1,18 +1,27 @@
 import {
   buildFolhinhaArtElements,
   checkFolhinhaElementFitsInStrip,
+  clampCanvasPan,
+  computeCursorAnchoredZoom,
+  DEFAULT_GENERIC_PERSONALIZATION_AREA,
   DEFAULT_TEXT_FONT,
   findMaxFittingFolhinhaFontSize,
   FOLHINHA_ART_ELEMENT_IDS,
   FOLHINHA_CAL0019_CAL0020_STRIP_AREA,
   FOLHINHA_CAL0019_CAL0020_WHITE_MASK_RECT,
+  FULL_CANVAS_PERSONALIZATION_BOUNDS,
   getBasePhotoWhiteMaskRegions,
   isSharedFolhinhaCustomizationProduct,
+  normalizeImageCropRect,
   prepareCleanedBasePhoto,
   recomposeCustomizationForBasePhoto,
   renderMultiElementComposition,
   resolveFolhinhaPersonalizationStrip,
+  resolveImageCropPixels,
+  rotateProductOrientationStep,
   TEXT_FONT_OPTIONS,
+  TEXT_LEADING_ICON_ADVANCE_RATIO,
+  TEXT_LEADING_ICON_OPTIONS,
   wrapMeasuredTextToFitWidth,
 } from './logo-canvas.util';
 
@@ -478,5 +487,208 @@ describe('logo-canvas.util — limpeza automática compartilhada CAL0019 e CAL00
     expect(phoneAfter.posY).toBe(basePhone.posY);
     expect(logoAfter.posX).toBe(baseLogo.posX);
     expect(logoAfter.posY).toBe(baseLogo.posY);
+  });
+
+  it('supports Montar arte for folhinha (with strip cleanup), pen, and wide-surface gifts (without photo cleanup)', () => {
+    // 1. Configured folhinha: white mask active + configured white strip area
+    expect(getBasePhotoWhiteMaskRegions('20A').length).toBe(1);
+    expect(resolveFolhinhaPersonalizationStrip('20A', '20A', null)).toEqual(FOLHINHA_CAL0019_CAL0020_STRIP_AREA);
+
+    // 2. Pen and wide-surface gift: original catalog photo untouched + generic centered initial composition
+    for (const ref of ['03011C', 'ER143B', 'CAD-100', 'MOCH-200']) {
+      expect(getBasePhotoWhiteMaskRegions(ref).length).toBe(0);
+      expect(resolveFolhinhaPersonalizationStrip(ref, ref, null)).toBeNull();
+    }
+
+    const input = {
+      logoMode: 'image' as const,
+      logoImage: { fileName: 'logo.png', width: 320, height: 180 },
+      description: 'Brindes personalizados',
+      phone: '(11) 99999-9999',
+      website: 'www.dvrbrindes.com.br',
+      address: 'Av. Brasil, 500 - Suzano - SP',
+    };
+    const genericEls = buildFolhinhaArtElements(input, DEFAULT_GENERIC_PERSONALIZATION_AREA);
+    expect(genericEls.length).toBe(5);
+    const genericPhone = genericEls.find(e => e.id === FOLHINHA_ART_ELEMENT_IDS.phone)!;
+    expect(genericPhone.posY).toBeGreaterThan(0.34);
+    expect(genericPhone.posY).toBeLessThan(0.66);
+
+    const resizedPhone = findMaxFittingFolhinhaFontSize(
+      FOLHINHA_ART_ELEMENT_IDS.phone,
+      0.06,
+      genericPhone.fontSize!,
+      input,
+      DEFAULT_GENERIC_PERSONALIZATION_AREA,
+      {},
+      undefined,
+      FULL_CANVAS_PERSONALIZATION_BOUNDS,
+    );
+    expect(resizedPhone).toBeGreaterThanOrEqual(genericPhone.fontSize!);
+  });
+
+  it('applies horizontal and vertical flips in current preview orientation without mirroring texts or logos', () => {
+    const ops: string[] = [];
+    const fakeCtx = {
+      clearRect: () => ops.push('clear'),
+      save: () => ops.push('save'),
+      restore: () => ops.push('restore'),
+      translate: (x: number, y: number) => ops.push(`translate(${x},${y})`),
+      scale: (sx: number, sy: number) => ops.push(`scale(${sx},${sy})`),
+      rotate: (r: number) => ops.push(`rotate(${Math.round((r * 180) / Math.PI)})`),
+      drawImage: () => ops.push('drawImage'),
+      fillText: (t: string) => ops.push(`fillText(${t})`),
+      font: '',
+      fillStyle: '',
+      textAlign: 'center',
+      textBaseline: 'middle',
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'high',
+    } as unknown as CanvasRenderingContext2D;
+
+    // Horizontal pen (rotated 90° CW) + vertical flip in preview: scale(1,-1) before rotate(90), then restore before text
+    renderMultiElementComposition(
+      fakeCtx,
+      {} as CanvasImageSource,
+      600,
+      600,
+      [
+        {
+          id: 'txt-1',
+          type: 'TEXT',
+          text: 'DVR BRINDES',
+          posX: 0.5,
+          posY: 0.5,
+          fontSize: 0.04,
+          color: '#111827',
+          rotation: 0,
+        },
+      ],
+      new Map(),
+      90,
+      false,
+      true,
+    );
+
+    const scaleIdx = ops.indexOf('scale(1,-1)');
+    const rotateIdx = ops.indexOf('rotate(90)');
+    const restoreIdx = ops.indexOf('restore');
+    const textIdx = ops.indexOf('fillText(DVR BRINDES)');
+
+    expect(scaleIdx).toBeGreaterThan(-1);
+    expect(rotateIdx).toBeGreaterThan(scaleIdx);
+    expect(restoreIdx).toBeGreaterThan(rotateIdx);
+    expect(textIdx).toBeGreaterThan(restoreIdx);
+
+    // Subsequent 90° CW rotation swaps flipH/flipV so screen-space orientation stays exact
+    const afterNextRot = rotateProductOrientationStep({ rotation: 90, flipH: false, flipV: true }, 1);
+    expect(afterNextRot).toEqual({ rotation: 180, flipH: true, flipV: false });
+  });
+
+  it('computes cursor-anchored zoom keeping the point under the cursor fixed and resets cleanly to 1x', () => {
+    const start = { zoom: 1, panX: 0, panY: 0 };
+    const zoomedIn = computeCursorAnchoredZoom(start, 300, 100, 500, 500, -100);
+    expect(zoomedIn.zoom).toBeGreaterThan(1);
+    // Point (300, 100) in logical space must remain at (300, 100) in viewport space
+    expect(300 * zoomedIn.zoom + zoomedIn.panX).toBeCloseTo(300, 1);
+    expect(100 * zoomedIn.zoom + zoomedIn.panY).toBeCloseTo(100, 1);
+
+    // Zooming back out returns to 1x with zero pan
+    const zoomedOut = computeCursorAnchoredZoom(zoomedIn, 300, 100, 500, 500, 100);
+    expect(zoomedOut).toEqual({ zoom: 1, panX: 0, panY: 0 });
+
+    // Pan clamping keeps viewport within [width*(1-zoom), 0]
+    expect(clampCanvasPan(50, -999, 500, 500, 2)).toEqual({ panX: 0, panY: -500 });
+    expect(clampCanvasPan(-120, -80, 500, 500, 2)).toEqual({ panX: -120, panY: -80 });
+  });
+
+  it('crops only the selected image non-destructively and restores full image when crop is cleared', () => {
+    const drawCalls: Array<{ argsLen: number; sx?: number; sy?: number; sw?: number; sh?: number }> = [];
+    const fakeCtx = {
+      clearRect: () => {},
+      save: () => {},
+      restore: () => {},
+      translate: () => {},
+      rotate: () => {},
+      drawImage: (...args: unknown[]) => {
+        if (args.length === 9) {
+          drawCalls.push({
+            argsLen: 9,
+            sx: args[1] as number,
+            sy: args[2] as number,
+            sw: args[3] as number,
+            sh: args[4] as number,
+          });
+        } else {
+          drawCalls.push({ argsLen: args.length });
+        }
+      },
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'high',
+    } as unknown as CanvasRenderingContext2D;
+
+    const sources = new Map([
+      ['img-1', { source: {} as CanvasImageSource, width: 1000, height: 1000 }],
+      ['img-2', { source: {} as CanvasImageSource, width: 400, height: 200 }],
+    ]);
+
+    renderMultiElementComposition(
+      fakeCtx,
+      {} as CanvasImageSource,
+      600,
+      600,
+      [
+        {
+          id: 'img-1',
+          type: 'IMAGE',
+          posX: 0.3,
+          posY: 0.3,
+          scale: 0.3,
+          rotation: 0,
+          cropX: 0.2,
+          cropY: 0.25,
+          cropW: 0.6,
+          cropH: 0.5,
+        },
+        {
+          id: 'img-2',
+          type: 'IMAGE',
+          posX: 0.7,
+          posY: 0.7,
+          scale: 0.25,
+          rotation: 0,
+        },
+      ],
+      sources,
+    );
+
+    // base photo (5 args) + cropped img-1 (9 args: sx=200, sy=250, sw=600, sh=500) + uncropped img-2 (5 args)
+    expect(drawCalls[1]).toEqual({ argsLen: 9, sx: 200, sy: 250, sw: 600, sh: 500 });
+    expect(drawCalls[2].argsLen).toBe(5);
+
+    // Full-image crop normalizes back to null (restoring full original image)
+    expect(normalizeImageCropRect({ cropX: 0, cropY: 0, cropW: 1, cropH: 1 })).toBeNull();
+    expect(resolveImageCropPixels(1000, 1000, null)).toEqual({ sx: 0, sy: 0, sw: 1000, sh: 1000 });
+  });
+
+  it('replaces Impact with Futura and accounts for phone leading icon width in layout and rendering', () => {
+    expect(TEXT_FONT_OPTIONS.some(f => /impact/i.test(f.label) || /impact/i.test(f.value))).toBeFalse();
+    expect(TEXT_FONT_OPTIONS.some(f => /futura/i.test(f.label) && /futura/i.test(f.value))).toBeTrue();
+    expect(TEXT_LEADING_ICON_OPTIONS.map(o => o.value)).toEqual(['NONE', 'PHONE', 'MOBILE', 'WHATSAPP']);
+
+    const input = {
+      logoMode: 'text' as const,
+      logoText: 'DVR',
+      phone: '(11) 99999-9999',
+    };
+    const withoutIcon = buildFolhinhaArtElements(input, FOLHINHA_CAL0019_CAL0020_STRIP_AREA);
+    const withWhatsapp = buildFolhinhaArtElements(input, FOLHINHA_CAL0019_CAL0020_STRIP_AREA, {
+      [FOLHINHA_ART_ELEMENT_IDS.phone]: { leadingIcon: 'WHATSAPP' },
+    });
+    const phonePlain = withoutIcon.find(e => e.id === FOLHINHA_ART_ELEMENT_IDS.phone)!;
+    const phoneWa = withWhatsapp.find(e => e.id === FOLHINHA_ART_ELEMENT_IDS.phone)!;
+    expect(phoneWa.leadingIcon).toBe('WHATSAPP');
+    expect(phoneWa.fontSize!).toBeLessThanOrEqual(phonePlain.fontSize!);
+    expect(TEXT_LEADING_ICON_ADVANCE_RATIO).toBeGreaterThan(1);
   });
 });

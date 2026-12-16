@@ -37,6 +37,8 @@ export class QuoteCartPage implements OnInit {
   protected readonly editingWhiteBgMode = signal<WhiteBgRemovalMode>('NONE');
   protected readonly editingCustomTexts = signal<LogoTextItem[]>([]);
   protected readonly editingProductRotation = signal<ProductRotation>(0);
+  protected readonly editingProductFlipH = signal(false);
+  protected readonly editingProductFlipV = signal(false);
   protected readonly editingCustomizationElements = signal<CustomizationElement[]>([]);
   protected readonly editingElementBlobs = signal<Record<string, Blob>>({});
 
@@ -74,6 +76,8 @@ export class QuoteCartPage implements OnInit {
     this.editingWhiteBgMode.set('NONE');
     this.editingCustomTexts.set([]);
     this.editingProductRotation.set(0);
+    this.editingProductFlipH.set(false);
+    this.editingProductFlipV.set(false);
     this.editingCustomizationElements.set([]);
     this.editingElementBlobs.set({});
 
@@ -92,6 +96,8 @@ export class QuoteCartPage implements OnInit {
       this.editingWhiteBgMode.set(mode);
       this.editingCustomTexts.set((item.customization.customTexts ?? []).map(t => ({ ...t })));
       this.editingProductRotation.set(normalizeProductRotation(item.customization.productRotation));
+      this.editingProductFlipH.set(Boolean(item.customization.productFlipH));
+      this.editingProductFlipV.set(Boolean(item.customization.productFlipV));
       this.editingCustomizationElements.set(
         (item.customization.customizationElements ?? []).map(el => ({ ...el }))
       );

@@ -1,9 +1,28 @@
 export type WhiteBgRemovalMode = 'NONE' | 'BACKGROUND' | 'ALL_WHITE';
 export type ProductRotation = 0 | 90 | 180 | 270;
 export type CustomizationElementType = 'IMAGE' | 'TEXT';
+export type TextLeadingIcon = 'NONE' | 'PHONE' | 'MOBILE' | 'WHATSAPP';
+
+export const TEXT_LEADING_ICON_SIZE_RATIO = 0.92;
+export const TEXT_LEADING_ICON_GAP_RATIO = 0.28;
+export const TEXT_LEADING_ICON_ADVANCE_RATIO = TEXT_LEADING_ICON_SIZE_RATIO + TEXT_LEADING_ICON_GAP_RATIO;
+
+export function normalizeTextLeadingIcon(value?: string | null): TextLeadingIcon {
+  if (value === 'PHONE' || value === 'MOBILE' || value === 'WHATSAPP') {
+    return value;
+  }
+  return 'NONE';
+}
 
 export const MAX_CUSTOMIZATION_IMAGES = 5;
 export const MAX_CUSTOMIZATION_TEXTS = 20;
+
+export interface ImageCropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
 
 export interface CustomizationElement {
   id: string;
@@ -20,6 +39,56 @@ export interface CustomizationElement {
   fontSize?: number | null;
   color?: string | null;
   fontFamily?: string | null;
+  cropX?: number | null;
+  cropY?: number | null;
+  cropW?: number | null;
+  cropH?: number | null;
+  leadingIcon?: TextLeadingIcon | null;
+}
+
+export function normalizeImageCropRect(el: {
+  cropX?: number | null;
+  cropY?: number | null;
+  cropW?: number | null;
+  cropH?: number | null;
+  leadingIcon?: TextLeadingIcon | null;
+} | null | undefined): ImageCropRect | null {
+  if (!el) return null;
+  const { cropX, cropY, cropW, cropH } = el;
+  if (
+    cropX == null || cropY == null || cropW == null || cropH == null ||
+    !Number.isFinite(cropX) || !Number.isFinite(cropY) || !Number.isFinite(cropW) || !Number.isFinite(cropH)
+  ) {
+    return null;
+  }
+  const x = Math.max(0, Math.min(0.95, cropX));
+  const y = Math.max(0, Math.min(0.95, cropY));
+  const w = Math.max(0.05, Math.min(1 - x, cropW));
+  const h = Math.max(0.05, Math.min(1 - y, cropH));
+  if (x <= 0.002 && y <= 0.002 && w >= 0.996 && h >= 0.996) {
+    return null;
+  }
+  return {
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4)),
+    w: Number(w.toFixed(4)),
+    h: Number(h.toFixed(4)),
+  };
+}
+
+export function resolveImageCropPixels(
+  imgWidth: number,
+  imgHeight: number,
+  crop: ImageCropRect | null,
+): { sx: number; sy: number; sw: number; sh: number } {
+  if (!crop) {
+    return { sx: 0, sy: 0, sw: imgWidth, sh: imgHeight };
+  }
+  const sx = Math.max(0, Math.min(imgWidth - 1, Math.round(crop.x * imgWidth)));
+  const sy = Math.max(0, Math.min(imgHeight - 1, Math.round(crop.y * imgHeight)));
+  const sw = Math.max(1, Math.min(imgWidth - sx, Math.round(crop.w * imgWidth)));
+  const sh = Math.max(1, Math.min(imgHeight - sy, Math.round(crop.h * imgHeight)));
+  return { sx, sy, sw, sh };
 }
 
 export interface RenderableImageSource {
@@ -149,6 +218,86 @@ export function normalizeProductRotation(value?: number | null): ProductRotation
   return 0;
 }
 
+export interface ProductOrientationState {
+  rotation: ProductRotation;
+  flipH: boolean;
+  flipV: boolean;
+}
+
+export interface CanvasZoomViewport {
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+export const MIN_PREVIEW_ZOOM = 1;
+export const MAX_PREVIEW_ZOOM = 4;
+
+export function clampCanvasPan(
+  panX: number,
+  panY: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  zoom: number,
+): { panX: number; panY: number } {
+  if (zoom <= 1 || canvasWidth <= 0 || canvasHeight <= 0) {
+    return { panX: 0, panY: 0 };
+  }
+  const minPanX = canvasWidth * (1 - zoom);
+  const minPanY = canvasHeight * (1 - zoom);
+  return {
+    panX: Math.max(minPanX, Math.min(0, panX)),
+    panY: Math.max(minPanY, Math.min(0, panY)),
+  };
+}
+
+export function computeCursorAnchoredZoom(
+  current: CanvasZoomViewport,
+  cursorX: number,
+  cursorY: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  wheelDeltaY: number,
+): CanvasZoomViewport {
+  if (canvasWidth <= 0 || canvasHeight <= 0 || wheelDeltaY === 0) {
+    return current;
+  }
+  const factor = wheelDeltaY < 0 ? 1.18 : 1 / 1.18;
+  let nextZoom = Math.max(MIN_PREVIEW_ZOOM, Math.min(MAX_PREVIEW_ZOOM, current.zoom * factor));
+  if (nextZoom < 1.03 && wheelDeltaY > 0) {
+    nextZoom = 1;
+  }
+  nextZoom = Number(nextZoom.toFixed(4));
+  if (nextZoom <= 1) {
+    return { zoom: 1, panX: 0, panY: 0 };
+  }
+  const logicalX = (cursorX - current.panX) / current.zoom;
+  const logicalY = (cursorY - current.panY) / current.zoom;
+  const rawPanX = cursorX - logicalX * nextZoom;
+  const rawPanY = cursorY - logicalY * nextZoom;
+  const clamped = clampCanvasPan(rawPanX, rawPanY, canvasWidth, canvasHeight, nextZoom);
+  return {
+    zoom: nextZoom,
+    panX: clamped.panX,
+    panY: clamped.panY,
+  };
+}
+
+/**
+ * Applies a +/-90 degree clockwise rotation to the current preview orientation
+ * while preserving existing screen-space flips (R(+-90) * S(sx, sy) = S(sy, sx) * R(+-90)).
+ */
+export function rotateProductOrientationStep(
+  current: ProductOrientationState,
+  direction: 1 | -1,
+): ProductOrientationState {
+  return {
+    rotation: normalizeProductRotation(current.rotation + (direction === 1 ? 90 : -90)),
+    flipH: current.flipV,
+    flipV: current.flipH,
+  };
+}
+
 export function rotatedDimensions(
   naturalWidth: number,
   naturalHeight: number,
@@ -218,6 +367,7 @@ export interface LogoTextItem {
   color: string;
   rotation: number;
   fontFamily?: string | null;
+  leadingIcon?: TextLeadingIcon | null;
 }
 
 export const TEXT_COLOR_SWATCHES = ['#111827', '#FFFFFF', '#1E3A8A', '#B91C1C', '#047857', '#D97706'];
@@ -228,9 +378,89 @@ export const TEXT_FONT_OPTIONS: ReadonlyArray<{ label: string; value: string }> 
   { label: 'Padrão (Arial)', value: DEFAULT_TEXT_FONT },
   { label: 'Clássica (Georgia)', value: 'Georgia, "Times New Roman", serif' },
   { label: 'Moderna (Verdana)', value: 'Verdana, Geneva, sans-serif' },
-  { label: 'Impacto (Impact)', value: 'Impact, "Arial Black", sans-serif' },
+  { label: 'Geométrica (Futura)', value: 'Futura, "Century Gothic", "Trebuchet MS", Arial, sans-serif' },
   { label: 'Fina (Trebuchet)', value: '"Trebuchet MS", Helvetica, sans-serif' },
 ];
+
+export const TEXT_LEADING_ICON_OPTIONS: ReadonlyArray<{ value: TextLeadingIcon; label: string }> = [
+  { value: 'NONE', label: 'Sem ícone' },
+  { value: 'PHONE', label: 'Telefone' },
+  { value: 'MOBILE', label: 'Celular' },
+  { value: 'WHATSAPP', label: 'WhatsApp' },
+];
+
+export async function ensureCanvasFontLoaded(fontFamily?: string | null, fontPx = 24): Promise<void> {
+  if (typeof document === 'undefined' || !document.fonts?.load) {
+    return;
+  }
+  const family = (fontFamily || DEFAULT_TEXT_FONT).trim();
+  if (!family) {
+    return;
+  }
+  try {
+    await document.fonts.load(`700 ${Math.max(12, Math.round(fontPx))}px ${family}`);
+  } catch {
+    // Ignore font loading errors and proceed with fallback
+  }
+}
+
+export function drawTextLeadingIcon(
+  ctx: CanvasRenderingContext2D,
+  icon: TextLeadingIcon,
+  leftX: number,
+  centerY: number,
+  size: number,
+  color: string,
+): void {
+  if (icon === 'NONE' || size <= 0) {
+    return;
+  }
+  const scale = size / 24;
+  ctx.save();
+  ctx.translate(leftX, centerY - size / 2);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (icon === 'PHONE') {
+    const pathData =
+      'M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.24.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z';
+    if (typeof Path2D !== 'undefined') {
+      ctx.fill(new Path2D(pathData));
+    } else {
+      ctx.fillRect(5, 4, 14, 16);
+    }
+  } else if (icon === 'MOBILE') {
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect?.(6.5, 2.5, 11, 19, 2.4);
+    if (!ctx.roundRect) {
+      ctx.rect(6.5, 2.5, 11, 19);
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(10.5, 5.5);
+    ctx.lineTo(13.5, 5.5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(12, 18.2, 1.15, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (icon === 'WHATSAPP') {
+    const bubblePath =
+      'M12 2a9.93 9.93 0 0 0-8.48 15.16L2 22l4.98-1.48A9.96 9.96 0 1 0 12 2zm0 18.1a8.12 8.12 0 0 1-4.14-1.14l-.3-.18-2.95.88.89-2.88-.19-.3A8.13 8.13 0 1 1 12 20.1zm4.47-6.08c-.24-.12-1.45-.72-1.67-.8-.22-.08-.39-.12-.55.12-.16.24-.63.8-.78.96-.14.16-.29.18-.53.06a6.65 6.65 0 0 1-3.32-2.9c-.25-.43.25-.4.71-1.33.08-.16.04-.3-.02-.42-.06-.12-.55-1.33-.75-1.82-.2-.48-.4-.41-.55-.42h-.47c-.16 0-.42.06-.64.3-.22.24-.85.83-.85 2.02s.87 2.34.99 2.5c.12.16 1.71 2.61 4.14 3.66.58.25 1.03.4 1.38.51.58.18 1.11.16 1.53.1.47-.07 1.45-.59 1.65-1.16.2-.57.2-1.06.14-1.16-.06-.1-.22-.16-.46-.28z';
+    if (typeof Path2D !== 'undefined') {
+      ctx.fill(new Path2D(bubblePath));
+    } else {
+      ctx.beginPath();
+      ctx.arc(12, 12, 9.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
 
 export function resolveWhiteBgMode(
   mode?: string | null,
@@ -502,11 +732,13 @@ export function measureLogoTextBox(
 ): { cx: number; cy: number; width: number; height: number; fontPx: number } {
   const fontPx = Math.max(8, Math.round(baseWidth * item.fontSize));
   const lines = (item.text || ' ').split('\n');
+  const icon = normalizeTextLeadingIcon(item.leadingIcon);
+  const iconAdvancePx = icon !== 'NONE' ? fontPx * TEXT_LEADING_ICON_ADVANCE_RATIO : 0;
   ctx.save();
   ctx.font = `700 ${fontPx}px ${item.fontFamily || DEFAULT_TEXT_FONT}`;
   let maxLineWidth = 0;
-  for (const line of lines) {
-    const w = ctx.measureText(line || ' ').width;
+  for (let i = 0; i < lines.length; i++) {
+    const w = ctx.measureText(lines[i] || ' ').width + (i === 0 ? iconAdvancePx : 0);
     if (w > maxLineWidth) {
       maxLineWidth = w;
     }
@@ -535,14 +767,21 @@ export function renderLogoComposition(
   transform: LogoTransform,
   texts: LogoTextItem[] = [],
   productRotation: ProductRotation = 0,
+  productFlipH = false,
+  productFlipV = false,
 ): void {
   ctx.clearRect(0, 0, baseWidth, baseHeight);
-  if (productRotation === 0) {
+  if (productRotation === 0 && !productFlipH && !productFlipV) {
     ctx.drawImage(baseImage, 0, 0, baseWidth, baseHeight);
   } else {
     ctx.save();
     ctx.translate(baseWidth / 2, baseHeight / 2);
-    ctx.rotate((productRotation * Math.PI) / 180);
+    if (productFlipH || productFlipV) {
+      ctx.scale(productFlipH ? -1 : 1, productFlipV ? -1 : 1);
+    }
+    if (productRotation !== 0) {
+      ctx.rotate((productRotation * Math.PI) / 180);
+    }
     if (productRotation === 90 || productRotation === 270) {
       ctx.drawImage(baseImage, -baseHeight / 2, -baseWidth / 2, baseHeight, baseWidth);
     } else {
@@ -671,8 +910,10 @@ export function getCustomizationElementBox(
       return null;
     }
     const scale = el.scale ?? DEFAULT_LOGO_TRANSFORM.scale;
+    const crop = normalizeImageCropRect(el);
+    const { sw, sh } = resolveImageCropPixels(img.width, img.height, crop);
     const width = baseWidth * scale;
-    const height = width * (img.height / img.width);
+    const height = width * (sh / sw);
     return {
       cx: baseWidth * el.posX,
       cy: baseHeight * el.posY,
@@ -696,6 +937,7 @@ export function getCustomizationElementBox(
       color: el.color || '#111827',
       rotation: el.rotation || 0,
       fontFamily: el.fontFamily || DEFAULT_TEXT_FONT,
+      leadingIcon: normalizeTextLeadingIcon(el.leadingIcon),
     },
     baseWidth,
     baseHeight,
@@ -749,14 +991,21 @@ export function renderMultiElementComposition(
   elements: CustomizationElement[],
   imageSources: Map<string, RenderableImageSource>,
   productRotation: ProductRotation = 0,
+  productFlipH = false,
+  productFlipV = false,
 ): void {
   ctx.clearRect(0, 0, baseWidth, baseHeight);
-  if (productRotation === 0) {
+  if (productRotation === 0 && !productFlipH && !productFlipV) {
     ctx.drawImage(baseImage, 0, 0, baseWidth, baseHeight);
   } else {
     ctx.save();
     ctx.translate(baseWidth / 2, baseHeight / 2);
-    ctx.rotate((productRotation * Math.PI) / 180);
+    if (productFlipH || productFlipV) {
+      ctx.scale(productFlipH ? -1 : 1, productFlipV ? -1 : 1);
+    }
+    if (productRotation !== 0) {
+      ctx.rotate((productRotation * Math.PI) / 180);
+    }
     if (productRotation === 90 || productRotation === 270) {
       ctx.drawImage(baseImage, -baseHeight / 2, -baseWidth / 2, baseHeight, baseWidth);
     } else {
@@ -772,8 +1021,10 @@ export function renderMultiElementComposition(
         continue;
       }
       const scale = el.scale ?? DEFAULT_LOGO_TRANSFORM.scale;
+      const crop = normalizeImageCropRect(el);
+      const { sx, sy, sw, sh } = resolveImageCropPixels(img.width, img.height, crop);
       const drawWidth = baseWidth * scale;
-      const drawHeight = drawWidth * (img.height / img.width);
+      const drawHeight = drawWidth * (sh / sw);
       const centerX = baseWidth * el.posX;
       const centerY = baseHeight * el.posY;
 
@@ -782,7 +1033,11 @@ export function renderMultiElementComposition(
       ctx.rotate(((el.rotation || 0) * Math.PI) / 180);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img.source, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
+      if (crop) {
+        ctx.drawImage(img.source, sx, sy, sw, sh, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
+      } else {
+        ctx.drawImage(img.source, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
+      }
       ctx.restore();
     } else if (el.type === 'TEXT') {
       const raw = (el.text || '').trim();
@@ -795,16 +1050,29 @@ export function renderMultiElementComposition(
       }
       const fontPx = Math.max(8, Math.round(baseWidth * (el.fontSize ?? 0.055)));
       const lineHeight = fontPx * 1.18;
+      const color = el.color || '#111827';
+      const icon = normalizeTextLeadingIcon(el.leadingIcon);
       ctx.save();
       ctx.translate(baseWidth * el.posX, baseHeight * el.posY);
       ctx.rotate(((el.rotation || 0) * Math.PI) / 180);
       ctx.font = `700 ${fontPx}px ${el.fontFamily || DEFAULT_TEXT_FONT}`;
-      ctx.fillStyle = el.color || '#111827';
-      ctx.textAlign = 'center';
+      ctx.fillStyle = color;
       ctx.textBaseline = 'middle';
       for (let i = 0; i < lines.length; i++) {
         const yOffset = (i - (lines.length - 1) / 2) * lineHeight;
-        ctx.fillText(lines[i], 0, yOffset);
+        if (i === 0 && icon !== 'NONE') {
+          const iconSize = fontPx * TEXT_LEADING_ICON_SIZE_RATIO;
+          const iconGap = fontPx * TEXT_LEADING_ICON_GAP_RATIO;
+          const textW = ctx.measureText(lines[0]).width;
+          const totalW = iconSize + iconGap + textW;
+          const startX = -totalW / 2;
+          drawTextLeadingIcon(ctx, icon, startX, yOffset, iconSize, color);
+          ctx.textAlign = 'left';
+          ctx.fillText(lines[0], startX + iconSize + iconGap, yOffset);
+        } else {
+          ctx.textAlign = 'center';
+          ctx.fillText(lines[i], 0, yOffset);
+        }
       }
       ctx.restore();
     }
@@ -816,6 +1084,8 @@ export function exportMultiElementComposedBlob(
   elements: CustomizationElement[],
   imageSources: Map<string, RenderableImageSource>,
   productRotation: ProductRotation = 0,
+  productFlipH = false,
+  productFlipV = false,
 ): Promise<Blob> {
   const maxDim = 1600;
   const baseDims = resolveBasePhotoDimensions(baseImage);
@@ -836,7 +1106,17 @@ export function exportMultiElementComposedBlob(
     return Promise.reject(new Error('Canvas 2D context unavailable'));
   }
 
-  renderMultiElementComposition(ctx, baseImage, width, height, elements, imageSources, productRotation);
+  renderMultiElementComposition(
+    ctx,
+    baseImage,
+    width,
+    height,
+    elements,
+    imageSources,
+    productRotation,
+    productFlipH,
+    productFlipV,
+  );
 
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(blob => {
@@ -858,6 +1138,8 @@ export async function recomposeCustomizationForBasePhoto(
   legacyLogoBlob: Blob | null,
   productRotation: ProductRotation,
   loadBlobImage: (blob: Blob) => Promise<HTMLImageElement>,
+  productFlipH = false,
+  productFlipV = false,
 ): Promise<Blob> {
   const cleanedBase = prepareCleanedBasePhoto(rawBaseImage, reference, imageUrl);
   const imageSources = new Map<string, RenderableImageSource>();
@@ -878,7 +1160,14 @@ export async function recomposeCustomizationForBasePhoto(
     });
   }
 
-  return exportMultiElementComposedBlob(cleanedBase, elements, imageSources, productRotation);
+  return exportMultiElementComposedBlob(
+    cleanedBase,
+    elements,
+    imageSources,
+    productRotation,
+    productFlipH,
+    productFlipV,
+  );
 }
 
 export interface FolhinhaArtBuilderInput {
@@ -913,6 +1202,24 @@ export const FOLHINHA_CAL0019_CAL0020_STRIP_AREA: PersonalizationStripArea = {
   top: 35 / 600,
   width: 374 / 600,
   height: 98 / 600,
+};
+
+/**
+ * Default centered composition area for products without a fixed personalization strip
+ * (e.g. pens, mugs, notebooks, bags). Keeps the original catalog photo untouched.
+ */
+export const DEFAULT_GENERIC_PERSONALIZATION_AREA: PersonalizationStripArea = {
+  left: 0.16,
+  top: 0.34,
+  width: 0.68,
+  height: 0.32,
+};
+
+export const FULL_CANVAS_PERSONALIZATION_BOUNDS: PersonalizationStripArea = {
+  left: 0.03,
+  top: 0.03,
+  width: 0.94,
+  height: 0.94,
 };
 
 export function resolveFolhinhaPersonalizationStrip(
@@ -1128,6 +1435,11 @@ export interface FolhinhaArtFieldStyleOverride {
   fontFamily?: string;
   scale?: number;
   whiteBgMode?: WhiteBgRemovalMode;
+  cropX?: number | null;
+  cropY?: number | null;
+  cropW?: number | null;
+  cropH?: number | null;
+  leadingIcon?: TextLeadingIcon | null;
 }
 
 export const FOLHINHA_ART_ELEMENT_IDS = {
@@ -1192,6 +1504,7 @@ export function buildFolhinhaArtElements(
     return ov && /^#[0-9A-Fa-f]{6}$/.test(ov) ? ov : defaultColor;
   };
   const resolveFontFamily = (id: string) => styleOverrides[id]?.fontFamily || DEFAULT_TEXT_FONT;
+  const resolveLeadingIcon = (id: string) => normalizeTextLeadingIcon(styleOverrides[id]?.leadingIcon);
   const resolvePosX = (id: string, autoX: number) => {
     const ov = styleOverrides[id]?.posX;
     return ov !== undefined && Number.isFinite(ov) ? Math.max(0.02, Math.min(0.98, ov)) : autoX;
@@ -1209,9 +1522,11 @@ export function buildFolhinhaArtElements(
     maxLines: number,
     singleLineMinFont: number,
     fontFamily: string,
+    leadingIcon: TextLeadingIcon = 'NONE',
   ): { lines: string[]; fontSize: number; heightNorm: number } => {
     const clean = raw.replace(/\s+/g, ' ').trim().slice(0, 120);
-    const refW = Math.max(0.001, measureText(clean, 0.02, fontFamily));
+    const iconAdvanceFactor = leadingIcon !== 'NONE' ? TEXT_LEADING_ICON_ADVANCE_RATIO : 0;
+    const refW = Math.max(0.001, measureText(clean, 0.02, fontFamily) + 0.02 * iconAdvanceFactor);
     const singleLineByW = 0.02 * (maxW / refW);
     const singleLineByH = maxH / lineHeightFactor;
     const singleLineFont = Math.min(maxFont, singleLineByW, singleLineByH);
@@ -1225,7 +1540,8 @@ export function buildFolhinhaArtElements(
       };
     }
 
-    let bestLines = wrapMeasuredTextToFitWidth(clean, minFontSize, maxW, fontFamily, maxLines, measureText);
+    const effectiveMaxW = (font: number) => Math.max(0.04, maxW - font * iconAdvanceFactor);
+    let bestLines = wrapMeasuredTextToFitWidth(clean, minFontSize, effectiveMaxW(minFontSize), fontFamily, maxLines, measureText);
     let bestFont = minFontSize;
 
     const steps = 16;
@@ -1237,8 +1553,11 @@ export function buildFolhinhaArtElements(
 
     for (let i = 0; i < steps; i++) {
       const mid = (lo + hi) / 2;
-      const candidate = wrapMeasuredTextToFitWidth(clean, mid, maxW, fontFamily, maxLines, measureText);
-      const estW = Math.max(...candidate.map(l => measureText(l, mid, fontFamily)), 0);
+      const candidate = wrapMeasuredTextToFitWidth(clean, mid, effectiveMaxW(mid), fontFamily, maxLines, measureText);
+      const estW = Math.max(
+        ...candidate.map((l, idx) => measureText(l, mid, fontFamily) + (idx === 0 ? mid * iconAdvanceFactor : 0)),
+        0,
+      );
       const estH = candidate.length * mid * lineHeightFactor;
       if (estW <= maxW * 1.005 && estH <= maxH * 1.01) {
         bestFont = mid;
@@ -1264,10 +1583,13 @@ export function buildFolhinhaArtElements(
     autoFit: { lines: string[]; fontSize: number; heightNorm: number },
   ): { lines: string[]; fontSize: number } => {
     const fontFamily = resolveFontFamily(id);
+    const icon = resolveLeadingIcon(id);
+    const iconAdvanceFactor = icon !== 'NONE' ? TEXT_LEADING_ICON_ADVANCE_RATIO : 0;
     const manualFont = styleOverrides[id]?.fontSize;
     if (manualFont !== undefined && Number.isFinite(manualFont)) {
       const clampedFont = Math.max(minFontSize, Math.min(0.20, manualFont));
-      const lines = wrapMeasuredTextToFitWidth(raw, clampedFont, maxW, fontFamily, maxLines, measureText);
+      const effectiveW = Math.max(0.04, maxW - clampedFont * iconAdvanceFactor);
+      const lines = wrapMeasuredTextToFitWidth(raw, clampedFont, effectiveW, fontFamily, maxLines, measureText);
       return { lines, fontSize: clampedFont };
     }
     return { lines: autoFit.lines, fontSize: autoFit.fontSize };
@@ -1307,7 +1629,10 @@ export function buildFolhinhaArtElements(
   // 3. Top-left: Logo (largest proportional fit inside leftW x topH) or typed name
   if (hasImageLogo && input.logoImage) {
     const id = FOLHINHA_ART_ELEMENT_IDS.logoImage;
-    const aspect = input.logoImage.width / input.logoImage.height;
+    const crop = normalizeImageCropRect(styleOverrides[id]);
+    const effW = crop ? input.logoImage.width * crop.w : input.logoImage.width;
+    const effH = crop ? input.logoImage.height * crop.h : input.logoImage.height;
+    const aspect = effW / Math.max(1, effH);
     const autoScale = Math.max(0.05, Math.min(leftW, topH * aspect));
     const overrideScale = styleOverrides[id]?.scale;
     const scaleNorm =
@@ -1326,6 +1651,10 @@ export function buildFolhinhaArtElements(
       rotation: 0,
       removeWhiteBg: mode !== 'NONE',
       whiteBgMode: mode,
+      cropX: crop ? crop.x : null,
+      cropY: crop ? crop.y : null,
+      cropW: crop ? crop.w : null,
+      cropH: crop ? crop.h : null,
     });
   } else if (logoText) {
     const id = FOLHINHA_ART_ELEMENT_IDS.logoText;
@@ -1412,6 +1741,7 @@ export function buildFolhinhaArtElements(
         spec.maxLines,
         spec.singleLineMinFont,
         resolveFontFamily(spec.id),
+        resolveLeadingIcon(spec.id),
       ),
     }));
 
@@ -1424,6 +1754,7 @@ export function buildFolhinhaArtElements(
       const autoY = cursorY + item.autoFit.heightNorm / 2;
       cursorY += item.autoFit.heightNorm + innerGap;
       const resolved = resolveTextBlock(item.spec.id, item.spec.raw, rightW, item.spec.maxLines, item.autoFit);
+      const icon = resolveLeadingIcon(item.spec.id);
       elements.push({
         id: item.spec.id,
         type: 'TEXT',
@@ -1433,6 +1764,7 @@ export function buildFolhinhaArtElements(
         fontSize: Number(resolved.fontSize.toFixed(4)),
         color: resolveColor(item.spec.id),
         fontFamily: resolveFontFamily(item.spec.id),
+        leadingIcon: icon,
         rotation: 0,
       });
     }
@@ -1476,8 +1808,13 @@ function getNormalizedElementRect(
   }
   const fontSize = el.fontSize ?? 0.02;
   const fontFamily = el.fontFamily || DEFAULT_TEXT_FONT;
+  const icon = normalizeTextLeadingIcon(el.leadingIcon);
+  const iconAdvance = icon !== 'NONE' ? fontSize * TEXT_LEADING_ICON_ADVANCE_RATIO : 0;
   const lines = (el.text || ' ').split('\n');
-  const maxW = Math.max(...lines.map(l => measureText(l || ' ', fontSize, fontFamily)), 0.01);
+  const maxW = Math.max(
+    ...lines.map((l, idx) => measureText(l || ' ', fontSize, fontFamily) + (idx === 0 ? iconAdvance : 0)),
+    0.01,
+  );
   const h = lines.length * fontSize * 1.18;
   return {
     left: el.posX - maxW / 2,
@@ -1542,6 +1879,7 @@ export function findMaxFittingFolhinhaFontSize(
   stripArea: PersonalizationStripArea = FOLHINHA_CAL0019_CAL0020_STRIP_AREA,
   styleOverrides: Record<string, FolhinhaArtFieldStyleOverride> = {},
   measureText: TextWidthMeasurer = DEFAULT_TEXT_MEASURER,
+  boundsArea: PersonalizationStripArea = stripArea,
 ): number {
   const clampedReq = Math.max(0.015, Math.min(0.12, requestedFontSize));
   if (clampedReq <= currentFontSize) {
@@ -1559,7 +1897,7 @@ export function findMaxFittingFolhinhaFontSize(
       [targetId]: { ...(styleOverrides[targetId] ?? {}), fontSize: size },
     };
     const elements = buildFolhinhaArtElements(input, stripArea, nextOverrides, measureText);
-    return checkFolhinhaElementFitsInStrip(targetId, elements, stripArea, logoAspect, measureText);
+    return checkFolhinhaElementFitsInStrip(targetId, elements, boundsArea, logoAspect, measureText);
   };
 
   if (fitsAt(clampedReq)) {
@@ -1610,6 +1948,10 @@ export function buildCustomizationElementsFromLegacy(legacy: {
           rotation: Number.isFinite(el.rotation) ? el.rotation : 0,
           removeWhiteBg: mode !== 'NONE',
           whiteBgMode: mode,
+          cropX: normalizeImageCropRect(el)?.x ?? null,
+          cropY: normalizeImageCropRect(el)?.y ?? null,
+          cropW: normalizeImageCropRect(el)?.w ?? null,
+          cropH: normalizeImageCropRect(el)?.h ?? null,
         };
       }
       return {
@@ -1622,6 +1964,7 @@ export function buildCustomizationElementsFromLegacy(legacy: {
         color: el.color || '#111827',
         rotation: Number.isFinite(el.rotation) ? el.rotation : 0,
         fontFamily: el.fontFamily || DEFAULT_TEXT_FONT,
+        leadingIcon: normalizeTextLeadingIcon(el.leadingIcon),
       };
     });
   }
@@ -1655,6 +1998,7 @@ export function buildCustomizationElementsFromLegacy(legacy: {
       color: t.color || '#111827',
       rotation: t.rotation ?? 0,
       fontFamily: t.fontFamily || DEFAULT_TEXT_FONT,
+      leadingIcon: normalizeTextLeadingIcon(t.leadingIcon),
     });
   }
   return result;

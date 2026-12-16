@@ -16,6 +16,8 @@ export interface QuoteCartItemCustomization {
   whiteBgMode?: WhiteBgRemovalMode;
   customTexts?: LogoTextItem[];
   productRotation?: ProductRotation;
+  productFlipH?: boolean;
+  productFlipV?: boolean;
   customizationElements?: CustomizationElement[];
 }
 
@@ -59,6 +61,8 @@ export interface CustomizationInput {
   whiteBgMode?: WhiteBgRemovalMode;
   customTexts?: LogoTextItem[];
   productRotation?: ProductRotation;
+  productFlipH?: boolean;
+  productFlipV?: boolean;
   customizationElements?: CustomizationElement[];
   elementBlobs?: Record<string, Blob>;
 }
@@ -185,6 +189,8 @@ export class QuoteCartService {
         whiteBgMode: resolveWhiteBgMode(customization.whiteBgMode, customization.removeWhiteBg),
         customTexts: customization.customTexts ?? [],
         productRotation: normalizeProductRotation(customization.productRotation),
+        productFlipH: Boolean(customization.productFlipH),
+        productFlipV: Boolean(customization.productFlipV),
         customizationElements: customization.customizationElements ?? [],
       },
     };
@@ -232,6 +238,8 @@ export class QuoteCartService {
                 whiteBgMode: resolveWhiteBgMode(customization.whiteBgMode, customization.removeWhiteBg),
                 customTexts: customization.customTexts ?? [],
                 productRotation: normalizeProductRotation(customization.productRotation),
+                productFlipH: Boolean(customization.productFlipH),
+                productFlipV: Boolean(customization.productFlipV),
                 customizationElements: customization.customizationElements ?? [],
               },
             }

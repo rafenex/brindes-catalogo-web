@@ -194,6 +194,8 @@
       [initialWhiteBgMode]="draftCustomization()?.whiteBgMode ?? null"
       [initialCustomTexts]="draftCustomization()?.customTexts ?? null"
       [initialProductRotation]="draftCustomization()?.productRotation ?? 0"
+      [initialProductFlipH]="draftCustomization()?.productFlipH ?? false"
+      [initialProductFlipV]="draftCustomization()?.productFlipV ?? false"
       [initialCustomizationElements]="draftCustomization()?.customizationElements ?? null"
       [initialElementBlobs]="draftCustomization()?.elementBlobs ?? null"
       (cancelled)="editorOpen.set(false)"

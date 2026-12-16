@@ -28,6 +28,22 @@
 
       <div class="editor-body">
         <div class="stage-column">
+          <div class="stage-toolbar">
+            @if (zoomLevel() > 1) {
+              <span class="zoom-badge">{{ zoomPercent() }}%</span>
+              <button
+                type="button"
+                class="reset-inline-btn"
+                (click)="resetZoom()"
+              >
+                Restaurar zoom
+              </button>
+              <span class="zoom-hint">Arraste uma área livre para mover a visualização</span>
+            } @else {
+              <span class="zoom-hint">Use a rodinha do mouse sobre a imagem para aproximar</span>
+            }
+          </div>
+
           <div class="stage-box">
             @if (loadingBase()) {
               <p class="stage-status">Carregando foto do produto…</p>
@@ -36,14 +52,15 @@
                 <canvas
                   #stageCanvas
                   class="stage-canvas"
-                  [class.draggable]="artBuilderOpen() ? artDraftElements().length > 0 : hasAnyElement()"
+                  [class.draggable]="zoomLevel() > 1 || (artBuilderOpen() ? artDraftElements().length > 0 : hasAnyElement())"
+                  (wheel)="onCanvasWheel($event)"
                   (pointerdown)="onPointerDown($event)"
                   (pointermove)="onPointerMove($event)"
                   (pointerup)="onPointerUp($event)"
                   (pointercancel)="onPointerUp($event)"
                 ></canvas>
 
-                @if (floatingTextToolbar(); as toolbar) {
+                @if (floatingElementToolbar(); as toolbar) {
                   <div
                     class="floating-text-toolbar"
                     [style.left.px]="toolbar.left"
@@ -51,37 +68,81 @@
                     (pointerdown)="$event.stopPropagation()"
                     (click)="$event.stopPropagation()"
                   >
-                    <select
-                      class="floating-font-select"
-                      aria-label="Fonte do texto selecionado"
-                      [ngModel]="toolbar.fontFamily"
-                      (ngModelChange)="onActiveTextFontChange($event)"
-                    >
-                      @for (font of fontOptions; track font.value) {
-                        <option [value]="font.value">{{ font.label }}</option>
-                      }
-                    </select>
+                    @if (toolbar.type === 'TEXT') {
+                      <select
+                        class="floating-font-select"
+                        aria-label="Fonte do texto selecionado"
+                        [ngModel]="toolbar.fontFamily"
+                        (ngModelChange)="onActiveTextFontChange($event)"
+                      >
+                        @for (font of fontOptions; track font.value) {
+                          <option [value]="font.value">{{ font.label }}</option>
+                        }
+                      </select>
 
-                    <input
-                      type="color"
-                      class="floating-color-picker"
-                      aria-label="Cor do texto selecionado"
-                      [ngModel]="toolbar.color"
-                      (ngModelChange)="onActiveTextColorChange($event)"
-                    />
+                      <input
+                        type="color"
+                        class="floating-color-picker"
+                        aria-label="Cor do texto selecionado"
+                        [ngModel]="toolbar.color"
+                        (ngModelChange)="onActiveTextColorChange($event)"
+                      />
 
-                    <div class="floating-swatches">
-                      @for (swatch of colorSwatches; track swatch) {
-                        <button
-                          type="button"
-                          class="floating-swatch"
-                          [style.background]="swatch"
-                          [class.active]="toolbar.color.toUpperCase() === swatch"
-                          [attr.aria-label]="'Cor ' + swatch"
-                          (click)="onActiveTextColorChange(swatch)"
-                        ></button>
+                      <div class="floating-swatches">
+                        @for (swatch of colorSwatches; track swatch) {
+                          <button
+                            type="button"
+                            class="floating-swatch"
+                            [style.background]="swatch"
+                            [class.active]="toolbar.color.toUpperCase() === swatch"
+                            [attr.aria-label]="'Cor ' + swatch"
+                            (click)="onActiveTextColorChange(swatch)"
+                          ></button>
+                        }
+                      </div>
+
+                      @if (toolbar.showIconPicker) {
+                        <div class="floating-icon-row" role="group" aria-label="Ícone do telefone">
+                          @for (opt of leadingIconOptions; track opt.value) {
+                            <button
+                              type="button"
+                              class="icon-choice-btn compact"
+                              [class.active]="toolbar.leadingIcon === opt.value"
+                              [title]="opt.label"
+                              [attr.aria-label]="opt.label"
+                              (click)="onActiveTextIconChange(opt.value)"
+                            >
+                              @if (opt.value === 'PHONE') {
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.24.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z"/></svg>
+                              } @else if (opt.value === 'MOBILE') {
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.4"/><line x1="10.5" y1="5.5" x2="13.5" y2="5.5"/><circle cx="12" cy="18.2" r="1.15" fill="currentColor" stroke="none"/></svg>
+                              } @else if (opt.value === 'WHATSAPP') {
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M12 2a9.93 9.93 0 0 0-8.48 15.16L2 22l4.98-1.48A9.96 9.96 0 1 0 12 2zm0 18.1a8.12 8.12 0 0 1-4.14-1.14l-.3-.18-2.95.88.89-2.88-.19-.3A8.13 8.13 0 1 1 12 20.1zm4.47-6.08c-.24-.12-1.45-.72-1.67-.8-.22-.08-.39-.12-.55.12-.16.24-.63.8-.78.96-.14.16-.29.18-.53.06a6.65 6.65 0 0 1-3.32-2.9c-.25-.43.25-.4.71-1.33.08-.16.04-.3-.02-.42-.06-.12-.55-1.33-.75-1.82-.2-.48-.4-.41-.55-.42h-.47c-.16 0-.42.06-.64.3-.22.24-.85.83-.85 2.02s.87 2.34.99 2.5c.12.16 1.71 2.61 4.14 3.66.58.25 1.03.4 1.38.51.58.18 1.11.16 1.53.1.47-.07 1.45-.59 1.65-1.16.2-.57.2-1.06.14-1.16-.06-.1-.22-.16-.46-.28z"/></svg>
+                              } @else {
+                                <span>∅</span>
+                              }
+                            </button>
+                          }
+                        </div>
                       }
-                    </div>
+                    } @else {
+                      <button
+                        type="button"
+                        class="btn btn-outline btn-sm"
+                        (click)="openCropForSelectedImage()"
+                      >
+                        ✂ Recortar imagem
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        [class.btn-primary]="toolbar.whiteBgActive"
+                        [class.btn-outline]="!toolbar.whiteBgActive"
+                        (click)="onActiveImageRemoveWhiteToggle()"
+                      >
+                        {{ toolbar.whiteBgActive ? 'Desfazer remoção' : 'Remover branco' }}
+                      </button>
+                    }
                   </div>
                 }
               </div>
@@ -98,7 +159,7 @@
           <div class="control-block">
             <div class="slider-label">
               <span>Orientação do produto: {{ productRotation() }}°</span>
-              @if (productRotation() !== 0) {
+              @if (hasProductOrientationChange()) {
                 <button type="button" class="reset-inline-btn" (click)="resetProductOrientation()">Restaurar</button>
               }
             </div>
@@ -110,19 +171,39 @@
                 ↻ Girar 90° dir.
               </button>
             </div>
+            <div class="product-rotate-row">
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="productFlipH()"
+                [class.btn-outline]="!productFlipH()"
+                [disabled]="loadingBase()"
+                (click)="toggleProductFlipH()"
+              >
+                ⇄ Espelhar na horizontal
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="productFlipV()"
+                [class.btn-outline]="!productFlipV()"
+                [disabled]="loadingBase()"
+                (click)="toggleProductFlipV()"
+              >
+                ⇅ Espelhar na vertical
+              </button>
+            </div>
           </div>
 
           <div class="control-block add-element-wrapper">
-            @if (isFolhinhaArtBuilderAvailable()) {
-              <button
-                type="button"
-                class="btn btn-outline full-btn"
-                [disabled]="loadingBase() || exporting()"
-                (click)="openArtBuilder()"
-              >
-                ✦ Montar arte
-              </button>
-            }
+            <button
+              type="button"
+              class="btn btn-outline full-btn"
+              [disabled]="loadingBase() || exporting()"
+              (click)="openArtBuilder()"
+            >
+              ✦ Montar arte
+            </button>
 
             <button
               type="button"
@@ -173,6 +254,39 @@
                       <span class="element-item-label" [title]="fileName">{{ fileName }}</span>
                       <button type="button" class="reset-inline-btn" (click)="clearArtLogoImage()">Remover</button>
                     </div>
+                    <div class="product-rotate-row">
+                      <button
+                        type="button"
+                        class="btn btn-outline btn-sm"
+                        (click)="openCropForArtLogo()"
+                      >
+                        ✂ Recortar imagem
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        [class.btn-primary]="artLogoWhiteBgMode() !== 'NONE'"
+                        [class.btn-outline]="artLogoWhiteBgMode() === 'NONE'"
+                        (click)="toggleArtLogoRemoveWhite()"
+                      >
+                        {{ artLogoWhiteBgMode() !== 'NONE' ? 'Desfazer remoção' : 'Remover branco' }}
+                      </button>
+                    </div>
+                    <div class="control-block">
+                      <div class="slider-label">
+                        <label for="art-logo-img-size">Tamanho da logo</label>
+                        <span>{{ artLogoSizePercent() }}%</span>
+                      </div>
+                      <input
+                        id="art-logo-img-size"
+                        type="range"
+                        min="5"
+                        max="150"
+                        step="1"
+                        [ngModel]="artLogoSizePercent()"
+                        (ngModelChange)="updateArtLogoSize($event)"
+                      />
+                    </div>
                   }
                 </div>
 
@@ -200,6 +314,29 @@
                     [ngModel]="artPhone()"
                     (ngModelChange)="onArtPhoneChange($event)"
                   />
+                  <div class="icon-picker-row" role="group" aria-label="Ícone do telefone">
+                    @for (opt of leadingIconOptions; track opt.value) {
+                      <button
+                        type="button"
+                        class="icon-choice-btn"
+                        [class.active]="artPhoneIcon() === opt.value"
+                        [title]="opt.label"
+                        [attr.aria-label]="opt.label"
+                        (click)="setArtPhoneIcon(opt.value)"
+                      >
+                        @if (opt.value === 'PHONE') {
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.24.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z"/></svg>
+                        } @else if (opt.value === 'MOBILE') {
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.4"/><line x1="10.5" y1="5.5" x2="13.5" y2="5.5"/><circle cx="12" cy="18.2" r="1.15" fill="currentColor" stroke="none"/></svg>
+                        } @else if (opt.value === 'WHATSAPP') {
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M12 2a9.93 9.93 0 0 0-8.48 15.16L2 22l4.98-1.48A9.96 9.96 0 1 0 12 2zm0 18.1a8.12 8.12 0 0 1-4.14-1.14l-.3-.18-2.95.88.89-2.88-.19-.3A8.13 8.13 0 1 1 12 20.1zm4.47-6.08c-.24-.12-1.45-.72-1.67-.8-.22-.08-.39-.12-.55.12-.16.24-.63.8-.78.96-.14.16-.29.18-.53.06a6.65 6.65 0 0 1-3.32-2.9c-.25-.43.25-.4.71-1.33.08-.16.04-.3-.02-.42-.06-.12-.55-1.33-.75-1.82-.2-.48-.4-.41-.55-.42h-.47c-.16 0-.42.06-.64.3-.22.24-.85.83-.85 2.02s.87 2.34.99 2.5c.12.16 1.71 2.61 4.14 3.66.58.25 1.03.4 1.38.51.58.18 1.11.16 1.53.1.47-.07 1.45-.59 1.65-1.16.2-.57.2-1.06.14-1.16-.06-.1-.22-.16-.46-.28z"/></svg>
+                        } @else {
+                          <span>∅</span>
+                        }
+                        <span class="icon-choice-label">{{ opt.label }}</span>
+                      </button>
+                    }
+                  </div>
                 </div>
 
                 <div class="control-block">
@@ -229,12 +366,12 @@
                 </div>
 
                 @if (selectedArtDraftElement(); as draftSel) {
-                  <div class="selected-text-controls">
-                    <div class="slider-label">
-                      <span>{{ selectedArtDraftLabel() }}</span>
-                    </div>
+                  @if (draftSel.type === 'TEXT') {
+                    <div class="selected-text-controls">
+                      <div class="slider-label">
+                        <span>{{ selectedArtDraftLabel() }}</span>
+                      </div>
 
-                    @if (draftSel.type === 'TEXT') {
                       <div class="control-block">
                         <div class="slider-label">
                           <label for="art-draft-size">Tamanho</label>
@@ -287,36 +424,8 @@
                           }
                         </select>
                       </div>
-                    } @else {
-                      <div class="control-block">
-                        <button
-                          type="button"
-                          class="btn btn-sm full-btn"
-                          [class.btn-primary]="draftSel.whiteBgMode === 'BACKGROUND'"
-                          [class.btn-outline]="draftSel.whiteBgMode !== 'BACKGROUND'"
-                          (click)="toggleArtDraftImageRemoveWhite()"
-                        >
-                          {{ draftSel.whiteBgMode === 'BACKGROUND' ? 'Desfazer remoção' : 'Remover branco' }}
-                        </button>
-                      </div>
-
-                      <div class="control-block">
-                        <div class="slider-label">
-                          <label for="art-draft-img-size">Tamanho</label>
-                          <span>{{ selectedArtDraftSizePercent() }}%</span>
-                        </div>
-                        <input
-                          id="art-draft-img-size"
-                          type="range"
-                          min="5"
-                          max="150"
-                          step="1"
-                          [ngModel]="selectedArtDraftSizePercent()"
-                          (ngModelChange)="updateArtDraftSize($event)"
-                        />
-                      </div>
-                    }
-                  </div>
+                    </div>
+                  }
                 } @else {
                   <small class="control-note">Clique em um texto ou na logo na prévia para selecionar, arrastar ou ajustar estilo.</small>
                 }
@@ -446,18 +555,52 @@
                     }
                   </select>
                 </div>
+
+                <div class="control-block">
+                  <span class="field-label">Ícone antes do texto</span>
+                  <div class="icon-picker-row" role="group" aria-label="Ícone antes do texto">
+                    @for (opt of leadingIconOptions; track opt.value) {
+                      <button
+                        type="button"
+                        class="icon-choice-btn"
+                        [class.active]="(sel.leadingIcon || 'NONE') === opt.value"
+                        [title]="opt.label"
+                        [attr.aria-label]="opt.label"
+                        (click)="updateSelectedTextIcon(opt.value)"
+                      >
+                        @if (opt.value === 'PHONE') {
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.24.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z"/></svg>
+                        } @else if (opt.value === 'MOBILE') {
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.4"/><line x1="10.5" y1="5.5" x2="13.5" y2="5.5"/><circle cx="12" cy="18.2" r="1.15" fill="currentColor" stroke="none"/></svg>
+                        } @else if (opt.value === 'WHATSAPP') {
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M12 2a9.93 9.93 0 0 0-8.48 15.16L2 22l4.98-1.48A9.96 9.96 0 1 0 12 2zm0 18.1a8.12 8.12 0 0 1-4.14-1.14l-.3-.18-2.95.88.89-2.88-.19-.3A8.13 8.13 0 1 1 12 20.1zm4.47-6.08c-.24-.12-1.45-.72-1.67-.8-.22-.08-.39-.12-.55.12-.16.24-.63.8-.78.96-.14.16-.29.18-.53.06a6.65 6.65 0 0 1-3.32-2.9c-.25-.43.25-.4.71-1.33.08-.16.04-.3-.02-.42-.06-.12-.55-1.33-.75-1.82-.2-.48-.4-.41-.55-.42h-.47c-.16 0-.42.06-.64.3-.22.24-.85.83-.85 2.02s.87 2.34.99 2.5c.12.16 1.71 2.61 4.14 3.66.58.25 1.03.4 1.38.51.58.18 1.11.16 1.53.1.47-.07 1.45-.59 1.65-1.16.2-.57.2-1.06.14-1.16-.06-.1-.22-.16-.46-.28z"/></svg>
+                        } @else {
+                          <span>∅</span>
+                        }
+                        <span class="icon-choice-label">{{ opt.label }}</span>
+                      </button>
+                    }
+                  </div>
+                </div>
               }
 
               @if (sel.type === 'IMAGE') {
-                <div class="control-block">
+                <div class="product-rotate-row">
                   <button
                     type="button"
-                    class="btn btn-sm full-btn"
+                    class="btn btn-sm"
                     [class.btn-primary]="selectedImageWhiteBgMode() !== 'NONE'"
                     [class.btn-outline]="selectedImageWhiteBgMode() === 'NONE'"
                     (click)="toggleRemoveWhite()"
                   >
                     {{ selectedImageWhiteBgMode() !== 'NONE' ? 'Desfazer remoção' : 'Remover branco' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    (click)="openCropForSelectedImage()"
+                  >
+                    ✂ Recortar imagem
                   </button>
                 </div>
               }
@@ -519,6 +662,37 @@
           {{ exporting() ? 'Gerando prévia…' : 'Confirmar personalização' }}
         </button>
       </footer>
+
+      @if (cropModalOpen()) {
+        <div class="crop-overlay" (click)="cancelCrop()">
+          <div class="crop-dialog" role="dialog" aria-modal="true" aria-label="Recortar imagem" (click)="$event.stopPropagation()">
+            <div class="crop-header">
+              <h3>Recortar imagem</h3>
+              <button type="button" class="close-btn" (click)="cancelCrop()" aria-label="Fechar recorte">×</button>
+            </div>
+            <p class="crop-hint">Arraste os cantos para ajustar a área ou arraste o centro para mover a seleção.</p>
+            <div class="crop-stage">
+              <canvas
+                #cropCanvas
+                class="crop-canvas"
+                (pointerdown)="onCropPointerDown($event)"
+                (pointermove)="onCropPointerMove($event)"
+                (pointerup)="onCropPointerUp($event)"
+                (pointercancel)="onCropPointerUp($event)"
+              ></canvas>
+            </div>
+            <div class="crop-actions">
+              <button type="button" class="btn btn-outline btn-sm" (click)="resetCropToFullImage()">
+                Restaurar imagem inteira
+              </button>
+              <div class="crop-actions-right">
+                <button type="button" class="btn btn-outline btn-sm" (click)="cancelCrop()">Cancelar</button>
+                <button type="button" class="btn btn-primary btn-sm" (click)="applyCrop()">Aplicar recorte</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      }
     </div>
   </div>
 }
