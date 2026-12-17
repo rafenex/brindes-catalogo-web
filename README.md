@@ -1,59 +1,69 @@
 # BrindesCatalogoWeb
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 20.0.3.
+Frontend público multiempresa de catálogo e solicitação de orçamento (Angular 20).
 
-## Development server
-
-To start a local development server, run:
+## Desenvolvimento local
 
 ```bash
-ng serve
+npm start
 ```
 
-Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
+Sobe o servidor de desenvolvimento em `http://localhost:4201/` com proxy de `/api` para `http://localhost:8080` (`proxy.conf.json`).
 
-## Code scaffolding
-
-Angular CLI includes powerful code scaffolding tools. To generate a new component, run:
+## Build de produção
 
 ```bash
-ng generate component component-name
+npm run build
 ```
 
-For a complete list of available schematics (such as `components`, `directives`, or `pipes`), run:
+O Angular (`@angular/build:application`) gera os artefatos estáticos de produção no diretório:
+
+```text
+dist/brindes-catalogo-web/browser
+```
+
+> **Publicação:** este é o diretório exato que deve ser sincronizado com o bucket S3 do catálogo (não o diretório pai `dist/brindes-catalogo-web`).
+
+## Publicação na AWS (S3 + CloudFront único)
+
+- **Bucket dedicado**: utilize um bucket S3 exclusivo para o frontend (ex.: `brindes-catalogo-web-exemplo`), separado do bucket privado de uploads da API (`brindes-uploads-exemplo`), com *Block Public Access* ativado e leitura via **CloudFront + OAC** (apenas **uma** distribuição CloudFront para o catálogo; o bucket de uploads é acessado apenas pela API via IAM).
+- **Encaminhamento da API e multiempresa**: configure na mesma distribuição CloudFront um behavior `/api/*` apontando para a origem da API com `CachingDisabled` e `AllViewerExceptHostHeader`. Mesmo sem encaminhar o `Host` original, a API identifica cada loja pelo cabeçalho `X-Catalog-Domain` (chamadas XHR) e pela query string `?domain=` (imagens/Canvas), preservando o isolamento multiempresa.
+- **Links diretos SPA (ex.: `/produto/2036`)**: associe uma **CloudFront Function (Viewer Request)** ao behavior padrão (`Default (*)`) do bucket S3 para reescrever caminhos sem extensão de arquivo para `/index.html`, evitando sobrescrever respostas `403`/`404` reais do behavior `/api/*`:
+
+```javascript
+function handler(event) {
+  var request = event.request;
+  if (request.uri.includes('.')) {
+    return request;
+  }
+  request.uri = '/index.html';
+  return request;
+}
+```
+
+### Comandos manuais de publicação (valores fictícios)
 
 ```bash
-ng generate --help
+npm run build
+
+aws s3 sync dist/brindes-catalogo-web/browser s3://brindes-catalogo-web-exemplo \
+  --delete \
+  --exclude "index.html" \
+  --cache-control "public, max-age=31536000, immutable"
+
+aws s3 cp dist/brindes-catalogo-web/browser/index.html s3://brindes-catalogo-web-exemplo/index.html \
+  --cache-control "no-cache, no-store, must-revalidate" \
+  --content-type "text/html; charset=utf-8"
+
+aws cloudfront create-invalidation \
+  --distribution-id EXEMPLOCATALOGO01 \
+  --paths "/index.html" "/"
 ```
 
-## Building
+Para o passo a passo completo (bucket de uploads, IAM de privilégio mínimo, OAC, CloudFront e variáveis `.env` da API), consulte `brindes-manager-api/docs/migracao-s3-cloudfront.md`.
 
-To build the project run:
+## Testes unitários
 
 ```bash
-ng build
+npm test
 ```
-
-This will compile your project and store the build artifacts in the `dist/` directory. By default, the production build optimizes your application for performance and speed.
-
-## Running unit tests
-
-To execute unit tests with the [Karma](https://karma-runner.github.io) test runner, use the following command:
-
-```bash
-ng test
-```
-
-## Running end-to-end tests
-
-For end-to-end (e2e) testing, run:
-
-```bash
-ng e2e
-```
-
-Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
-
-## Additional Resources
-
-For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
